@@ -231,22 +231,24 @@ YAML
     assert_output --partial 'PETL-RAN'
     assert_equal "$(docker inspect -f '{{.Id}}' "$NAME-openmrs-db")" "$before"
 
-    "$BIN/pihx" "$NAME" run-service petl sleep 8 > petl.log 2>&1 3>&- &
+    # The job has to outlast the three checks below, which on a slow runner take more than 8 seconds.
+    "$BIN/pihx" "$NAME" run-service petl sleep 30 > petl.log 2>&1 3>&- &
     local petl=$!
     until grep -q 'run-service' "$DIR/.lock" 2>/dev/null && docker ps --format '{{.Names}}' | grep -q "^$NAME-petl"; do
         kill -0 "$petl" 2>/dev/null || { cat petl.log; fail "run-service ended early"; }
         sleep 0.2
     done
+    run "$BIN/pihx" "$NAME" status
+    assert_success
+    assert_output --partial "Busy: pihx $NAME run-service"
     run "$BIN/pihx" "$NAME" start
     assert_failure
     assert_output --partial "$NAME is busy: pihx $NAME run-service (pid"
     run "$BIN/pihx" "$NAME" update
     assert_failure
     assert_output --partial "$NAME is busy: pihx $NAME run-service (pid"
-    run "$BIN/pihx" "$NAME" status
-    assert_success
-    assert_output --partial "Busy: pihx $NAME run-service"
-    run env PIHX_LOCK_WAIT=60 "$BIN/pihx" "$NAME" start
+    kill -0 "$petl" 2>/dev/null || fail "the job ended before the checks did, so they don't show it holds the lock"
+    run env PIHX_LOCK_WAIT=90 "$BIN/pihx" "$NAME" start
     assert_success
     wait "$petl"
 }
