@@ -49,7 +49,8 @@ These protect real data. Change one only when the task is explicitly about it.
 - Volumes are external: pihx creates them, and `docker compose down -v` can't remove them
   ([Volumes](docs/instances.md#volumes)).
 - `destroy` lists what it will delete, needs the instance's name typed, archives everything first,
-  then needs `delete` typed. There is no `--force` ([Archive and destroy](docs/instances.md#archive-and-destroy)).
+  then needs `delete` typed. `--no-archive` skips only the archive (for throwaway instances); both
+  questions stay. There is no `--force` ([Archive and destroy](docs/instances.md#archive-and-destroy)).
 - `initialize` refuses volumes that already exist, and on failure removes only what it made
   ([Restore](docs/services.md#restore)).
 - One command at a time per instance, under its lock ([One command at a time](docs/instances.md#one-command-at-a-time)).

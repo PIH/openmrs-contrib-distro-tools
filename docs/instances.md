@@ -88,6 +88,13 @@ writable, so it refuses on a Puppet host, whose `PIHX_HOME` isn't; and it refuse
 restore the instance once it's created again ([Restoring](backups.md#restoring)); it says so.
 `destroy --include-backups` archives and removes it like the other volumes.
 
+`destroy --no-archive` is for throwaway instances, such as the one pihemr's `scripts/ocl-load-test.sh`
+leaves after each run, whose archive you would only delete by hand. It skips the archive and the
+space check, and nothing else: it still lists what it will delete, asks for the instance's name, stops
+the instance, and asks for `delete`, and its prompts say that no archive is made and nothing is kept.
+It still refuses where `PIHX_HOME` isn't writable, and keeps the backups volume unless
+`--include-backups` (which then deletes it, unarchived). It isn't a `--force`: `destroy` always asks.
+
 ## Starting, stopping and logs
 
 ```bash
@@ -104,6 +111,7 @@ pihx <name> stop             # removes the containers; the data stays in the vol
 pihx <name> compose <args>   # inspect with docker compose: `config`, `ps`, `exec openmrs-db sh`, ...
 pihx <name> archive          # a full copy of the stopped instance ([Archive and destroy](#archive-and-destroy))
 pihx <name> destroy          # archives it, then removes its containers, volumes and directory; asks twice
+pihx <name> destroy --no-archive  # the same without the archive, for a throwaway instance
 pihx list                    # the instances, with their services and the tools directory each runs
 pihx <name> config           # the merged values, secrets masked
 ```

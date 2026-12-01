@@ -18,7 +18,11 @@ Anything that stops it before 7 deletes nothing, and says what state the instanc
 
 The instance's backups volume (<name>_backups) is neither archived nor removed unless destroy is
 given --include-backups: its runs restore the instance (copy-backup, then initialize --from), which
-is what a destroy is usually followed by when something went wrong."""
+is what a destroy is usually followed by when something went wrong.
+
+--no-archive skips steps 3 and 5, for throwaway instances whose archive would only be deleted by hand:
+the list, both confirmations and the stop stay, the prompts say that nothing is kept, and it still
+refuses where PIHX_HOME isn't writable (a Puppet host's /home), as the archive would."""
 
 import os
 import shutil
@@ -119,6 +123,45 @@ def remove_directory(inst, compose):
     return f"Removed instance directory {inst.dir}"
 
 
+def _destroy_without_archive(inst, compose, names, kept, start_again):
+    """destroy --no-archive, from the stop on (the lock held, the name typed)."""
+    name = inst.name
+    # Where an archive couldn't be written, destroy refuses; so does --no-archive.
+    if not os.access(inst.dir.parent, os.W_OK):
+        raise CliError(f"{inst.dir.parent} isn't writable: destroy is for development and test "
+                       "instances, whose PIHX_HOME is writable (a Puppet host's /home isn't). "
+                       "Nothing was changed")
+    try:
+        stop(inst, compose)
+    except BaseException as e:
+        if not isinstance(e, Exception):
+            raise
+        raise CliError(f"{e}. {name} may be stopped: {start_again}.") from None
+    print(f"Stopped {name}. No archive was made: once deleted, nothing of it is kept.")
+    answer = ask(f"Type delete to delete {name}'s volumes and directory for good: ")
+    if answer != "delete":
+        raise CliError(f"destroy stopped: nothing was deleted. {name} is stopped ({start_again})")
+    try:
+        remove_volumes(compose, names)
+    except BaseException as e:
+        if not isinstance(e, Exception):
+            raise
+        raise CliError(f"{e}. {inst.dir} is kept, so 'pihx {name} destroy' can be run again") \
+            from None
+    try:
+        message = remove_directory(inst, compose)
+    except InstanceError as e:
+        raise InstanceError(f"{e}. Its volumes are removed") from None
+    for v in names:
+        print(f"Removed volume {v}")
+    print(message)
+    print("No archive was made.")
+    if kept:
+        print(f"Kept {kept}: 'pihx {name} list-backups' and 'copy-backup' still reach it once {name} "
+              f"is created again; 'docker volume rm {kept}' deletes it.")
+    return 0
+
+
 # --- the command ----------------------------------------------------------------------------------
 
 def _open(name):
@@ -139,7 +182,8 @@ def cmd_destroy(name, args):
         raise CliError("destroy has no --force: it always asks, twice, and archives the instance "
                        "before deleting anything", status=2)
     include_backups = "--include-backups" in args
-    args = [a for a in args if a != "--include-backups"]
+    no_archive = "--no-archive" in args
+    args = [a for a in args if a not in ("--include-backups", "--no-archive")]
     if args:
         raise CliError(f"unknown option '{args[0]}' for destroy", status=2)
     inst = _open(name)
@@ -162,19 +206,28 @@ def cmd_destroy(name, args):
             names, kept = sorted(names + [backups]), None
         sizes = {v: archive.size_kb(compose, image, v) for v in names}
         width = max([len(v) for v in names] + [9])
-        print(f"destroy is for development and test instances. It stops {name}, archives it to "
-              f"{folder}/, and then deletes:")
+        if no_archive:
+            print(f"destroy is for development and test instances. It stops {name} and then "
+                  "deletes, with no archive (--no-archive: nothing of it is kept):")
+        else:
+            print(f"destroy is for development and test instances. It stops {name}, archives it to "
+                  f"{folder}/, and then deletes:")
         print(f"  directory {inst.dir}")
         for v in names:
             print(f"  volume    {v:<{width}}  {volumes.human(sizes[v])}")
         if not names:
             print("  (no volumes)")
         if kept:
-            print(f"It keeps {kept}, {name}'s backups (--include-backups archives and deletes it "
-                  "too).")
-        answer = ask(f"Type the instance's name ({name}) to stop it and archive it: ")
+            print(f"It keeps {kept}, {name}'s backups (--include-backups "
+                  f"{'deletes' if no_archive else 'archives and deletes'} it too).")
+        if no_archive:
+            answer = ask(f"Type the instance's name ({name}) to stop it (no archive is made): ")
+        else:
+            answer = ask(f"Type the instance's name ({name}) to stop it and archive it: ")
         if answer != name:
             raise CliError("destroy stopped: nothing was changed")
+        if no_archive:
+            return _destroy_without_archive(inst, compose, names, kept, start_again)
         try:
             dest.make()
         except CliError as e:
