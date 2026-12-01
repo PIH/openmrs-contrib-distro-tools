@@ -100,7 +100,8 @@ pihx lesotho compose config   # inspect with docker compose (config, ps, logs, e
 pihx lesotho update      # pull the images, and recreate what changed
 pihx lesotho stop        # the data stays in the instance's volumes
 pihx lesotho archive     # a full copy of the stopped instance, to ~/pihx/lesotho.archive-<time>/
-pihx lesotho destroy     # archives it, then removes the instance and its data (asks twice)
+pihx lesotho destroy     # archives it, then removes the instance and its data (asks twice;
+                         # --no-archive skips the archive, for a throwaway instance)
 pihx list                # every instance
 ```
 

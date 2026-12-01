@@ -422,3 +422,125 @@ class DestroyTest(LifecycleTest):
         self.assertEqual(status, 1)
         self.assertIn("error: couldn't remove", err)
         self.assertIn("the archive is in", err)
+
+    # --- --no-archive -----------------------------------------------------------------------------
+
+    def tars(self):
+        return [c for c in self.docker.calls if c[:1] == ["tar"] or (c[:1] == ["run"] and "tar" in c)]
+
+    def test_no_archive_lists_the_same_plan_and_says_nothing_is_kept(self):
+        status, out, err = self.destroy(args=["--no-archive"])
+        self.assertEqual(status, 1)
+        self.assertIn("destroy stopped: nothing was changed", err)
+        self.assertIn("with no archive (--no-archive: nothing of it is kept)", out)
+        self.assertNotIn("archives it to", out)
+        self.assertIn(f"directory {self.home / 'kz'}", out)
+        for volume in ("kz_data", "kz_logs", "kz_gone-svc", "kz_old"):
+            self.assertRegex(out, rf"volume +{volume} +2\.0M")
+
+    def test_no_archive_still_needs_the_name(self):
+        for answers in ([], ["y"], ["KZ"], ["delete"]):
+            with self.subTest(answers=answers):
+                self.compose_calls.clear()
+                status, _, err = self.destroy(*answers, args=["--no-archive"])
+                self.assertEqual(status, 1)
+                self.assertIn("destroy stopped: nothing was changed", err)
+                self.assertEqual(self.downs(), [])
+                self.assert_nothing_deleted()
+
+    def test_no_archive_without_delete_leaves_the_instance_stopped(self):
+        for second in ([], ["no"], ["DELETE"], ["kz"]):
+            with self.subTest(second=second):
+                status, out, err = self.destroy("kz", *second, args=["--no-archive"])
+                self.assertEqual(status, 1)
+                self.assertIn("nothing was deleted", err)
+                self.assertIn("pihx kz start", err)
+                self.assertIn("No archive was made: once deleted, nothing of it is kept.", out)
+                self.assert_nothing_deleted()
+        self.assertTrue(self.downs())
+        self.assertFalse([c for c in self.downs() if "-v" in c or "--volumes" in c])
+        self.assertEqual(self.backups(), [])
+        self.assertEqual(self.tars(), [])
+
+    def test_no_archive_removes_exactly_the_listed_volumes_and_writes_no_archive(self):
+        status, out, err = self.destroy("kz", "delete", args=["--no-archive"])
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.backups(), [])
+        self.assertEqual(self.tars(), [])
+        self.assertEqual([p.name for p in self.home.iterdir() if p.name.startswith("kz.")], [])
+        self.assertEqual(self.removed(), [["volume", "rm", "kz_data", "kz_gone-svc", "kz_logs", "kz_old"]])
+        self.assertEqual(sorted(self.docker.volumes), ["backups", "kz2_data"])
+        self.assertFalse((self.home / "kz").exists())
+        self.assertTrue((self.tools / "services").is_dir())
+        self.assertIn("No archive was made.", out)
+        self.assertNotIn("The archive is in", out)
+        # Stopped before anything is removed.
+        calls = self.docker.calls
+        down = next(i for i, c in enumerate(calls) if c[:1] == ["compose"] and "down" in c)
+        rm = next(i for i, c in enumerate(calls) if c[:2] == ["volume", "rm"])
+        self.assertLess(down, rm)
+
+    def test_no_archive_skips_the_space_check(self):
+        self.set_env({"DISK_SPACE_FREE_KB": "1"})
+        status, _, err = self.destroy("kz", "delete", args=["--no-archive"])
+        self.assertEqual(status, 0, err)
+
+    def test_no_archive_keeps_the_backups_volume_unless_included(self):
+        self.docker.volumes["kz_backups"] = {"pihx.instance": "kz"}
+        status, out, err = self.destroy("kz", "delete", args=["--no-archive"])
+        self.assertEqual(status, 0, err)
+        self.assertIn("It keeps kz_backups, kz's backups (--include-backups deletes it too).", out)
+        self.assertIn("kz_backups", self.docker.volumes)
+        self.assertIn("Kept kz_backups", out)
+
+    def test_no_archive_with_include_backups_removes_the_backups_volume_too(self):
+        self.docker.volumes["kz_backups"] = {"pihx.instance": "kz"}
+        status, out, err = self.destroy("kz", "delete", args=["--no-archive", "--include-backups"])
+        self.assertEqual(status, 0, err)
+        self.assertIn("volume    kz_backups", out)
+        self.assertIn("kz_backups", self.removed()[0])
+        self.assertNotIn("kz_backups", self.docker.volumes)
+        self.assertEqual(self.backups(), [])
+
+    def test_no_archive_still_refuses_where_pihx_home_is_not_writable(self):
+        real_access = destroy.os.access
+        home = self.home
+
+        def access(path, mode, *a, **k):
+            if mode == destroy.os.W_OK and str(path) == str(home):
+                return False
+            return real_access(path, mode, *a, **k)
+        with mock.patch.object(destroy.os, "access", access):
+            status, _, err = self.destroy("kz", "delete", args=["--no-archive"])
+        self.assertEqual(status, 1)
+        self.assertIn("isn't writable", err)
+        self.assertIn("Nothing was changed", err)
+        self.assertEqual(self.downs(), [])
+        self.assert_nothing_deleted()
+
+    def test_no_archive_with_a_volume_that_is_not_removed_keeps_the_directory(self):
+        self.docker.fail[("volume", "rm")] = done(returncode=1)
+        status, _, err = self.destroy("kz", "delete", args=["--no-archive"])
+        self.assertEqual(status, 1)
+        self.assertIn("'pihx kz destroy' can be run again", err)
+        self.assertNotIn("archive", err)
+        self.assertTrue((self.home / "kz" / "instance.env").is_file())
+
+    def test_no_archive_with_force_is_still_refused(self):
+        status, _, err = self.destroy("kz", "delete", args=["--no-archive", "--force"])
+        self.assertEqual(status, 2)
+        self.assertIn("destroy has no --force", err)
+        self.assert_nothing_deleted()
+
+    def test_no_archive_prompts_say_no_archive_is_made(self):
+        prompts = []
+        answers = iter(["kz", "delete"])
+
+        def ask(prompt):
+            prompts.append(prompt)
+            return next(answers)
+        with mock.patch.object(destroy, "ask", ask):
+            status, _, err = self.destroy(args=["--no-archive"])
+        self.assertEqual(status, 0, err)
+        self.assertEqual(prompts, ["Type the instance's name (kz) to stop it (no archive is made): ",
+                                   "Type delete to delete kz's volumes and directory for good: "])

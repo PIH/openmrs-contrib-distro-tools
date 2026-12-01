@@ -65,12 +65,13 @@ Commands:
   archive [--to=<dir>]       Archive the stopped instance: one <volume>.tar.gz per volume (those
                              of removed services too), copies of its env files and RESTORE.txt, in
                              $PIHX_HOME/<instance>.archive-<time>/ or a new or empty <dir>
-  destroy [--include-backups]
+  destroy [--include-backups] [--no-archive]
                              For development and test instances: archive it to
                              $PIHX_HOME/<instance>.destroyed-<time>/, then remove its containers,
                              volumes and directory. Asks for the instance's name, then for 'delete'
                              once the archive is written; there is no --force. Its backups volume
-                             is kept (not archived) unless --include-backups
+                             is kept (not archived) unless --include-backups. --no-archive skips
+                             the archive (nothing is kept); it still asks twice
   help                       Show this help
   version                    Show pihx's version and the tools directory it runs from
 """

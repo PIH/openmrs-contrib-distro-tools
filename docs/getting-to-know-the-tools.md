@@ -222,7 +222,9 @@ bring it back. It includes the volumes of services removed since (t2's `sqlserve
 `destroy` is for development and test instances, and is deliberately slow: it lists everything it
 will delete, asks you to type the instance's name, stops and archives the instance to
 `~/pihx/<name>.destroyed-<time>/`, then asks you to type `delete`. Delete the archive yourself once
-you're sure you don't need it ([Archive and destroy](instances.md#archive-and-destroy)).
+you're sure you don't need it ([Archive and destroy](instances.md#archive-and-destroy)). For a
+throwaway instance, `pihx <name> destroy --no-archive` asks the same two questions but writes no
+archive, so nothing is kept.
 
 Clean up the rest of the walk-through the same way (`pihx t1 destroy`, `pihx t3 destroy`), then
 `pihx list` and `docker volume ls | grep -E '^local +t[123]_'` show nothing left.
