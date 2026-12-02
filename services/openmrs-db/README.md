@@ -3,7 +3,7 @@
 The OpenMRS database: MySQL (default `mysql:5.6`) or MariaDB, with its data in the `db-data` volume,
 and the one-shot `openmrs-db-accounts` that keeps the declared MySQL accounts in place. Settings are
 in the instance's `openmrs-db.env`; defaults are in [`env.defaults`](env.defaults). With the `backups`
-service, each backup run dumps the `openmrs` database into `openmrs-db.sql.7z` ([Backups](../../docs/backups.md)).
+service, each backup run dumps the `openmrs` database (and any in `OPENMRS_DB_BACKUP_EXTRA_DATABASES`) into `openmrs-db.sql.7z` ([Backups](../../docs/backups.md)).
 
 | Variable | Default | |
 |---|---|---|
@@ -13,6 +13,7 @@ service, each backup run dumps the `openmrs` database into `openmrs-db.sql.7z` (
 | `OPENMRS_DB_MEMORY_LIMIT` | `2g` | the container's memory limit |
 | `OPENMRS_DB_OPT_<option>` | see below | MySQL/MariaDB server options |
 | `OPENMRS_DB_ACCOUNT_<ID>_*` | none | accounts to keep in place ([below](#mysql-accounts)) |
+| `OPENMRS_DB_BACKUP_EXTRA_DATABASES` | empty | databases the [backups](../../docs/backups.md) dump besides `openmrs`, space-separated (e.g. `bahmni_reports`), into the same dump, which `initialize --from` restores them from too |
 
 `TZ` comes from `instance.env`. The database reads the time zone rules from the host's
 `/usr/share/zoneinfo`, since older images' are out of date (`mysql:5.6` still has daylight saving

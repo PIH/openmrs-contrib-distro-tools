@@ -28,6 +28,11 @@ on:
         required: false
         type: string
         default: 'distro/target/distro/web'
+      platforms:
+        description: Comma-separated platforms to build the image for (e.g. linux/amd64 for an image that only builds there); the default is build-and-push-docker's
+        required: false
+        type: string
+        default: 'linux/amd64,linux/arm64'
     secrets:
       SONATYPE_USERNAME:
         required: true
@@ -78,6 +83,7 @@ jobs:
           version: ${{ steps.maven-deploy.outputs.version }}
           dockerhub_password: ${{ secrets.DOCKERHUB_PASSWORD }}
           image_variants: ${{ inputs.image_variants }}
+          platforms: ${{ inputs.platforms }}
 
   notify-ci-dashboard:
     needs: build-and-publish

@@ -456,6 +456,7 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
     EXTRA_ENV=()
     make_instance "$dir"
     echo "OPENMRS_DATA_BACKUP_EXCLUDES='lucene activemq-data'" >> "$dir/openmrs.env"
+    echo "OPENMRS_DB_BACKUP_EXTRA_DATABASES='bahmni_reports'" >> "$dir/openmrs-db.env"
     run instance_compose "$dir" openmrs-db,openmrs,backups -- config --format json
     assert_success
     local config=$output
@@ -465,6 +466,8 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
     run jq -r '.services.backups.environment | .OPENMRS_DB_ROOT_PASSWORD, .OPENMRS_DATA_BACKUP_EXCLUDES,
         .BACKUP_PREFIX, .BACKUP_ARCHIVE_PASSWORD, .BACKUP_SCHEDULE' <<< "$config"
     assert_output $'openmrs\nlucene activemq-data\nconfig\nPlaceholder-1\n30 1 * * *'
+    run jq -r '.services.backups.environment.OPENMRS_DB_BACKUP_EXTRA_DATABASES' <<< "$config"
+    assert_output bahmni_reports
     run jq -r '.services.backups.depends_on["openmrs-db"].condition' <<< "$config"
     assert_output service_healthy
     run jq -r '.services.backups.volumes[] | "\(.source):\(.target):\(.read_only // false)"' <<< "$config"

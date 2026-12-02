@@ -84,6 +84,50 @@ start_backed_up_instance() { # <name>
     assert_line ./modules
 }
 
+@test "extra databases go into the openmrs-db dump and restore with it; names that aren't databases to add fail the run" {
+    mkdir -p run
+    write_tiny_dump run/openmrs-db.sql
+    "$BIN/pihx" "$NAME" create --services=openmrs-db,openmrs,backups >/dev/null
+    # openmrs-db-accounts creates extra_db on start.
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_ACCOUNT_EXTRA_USER extra
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_ACCOUNT_EXTRA_PASSWORD Extra-pw-1
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_ACCOUNT_EXTRA_GRANTS 'ALL ON extra_db.*'
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_ACCOUNT_EXTRA_DATABASES extra_db
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_BACKUP_EXTRA_DATABASES extra_db
+    timeout 300 "$BIN/pihx" "$NAME" initialize --from run > setup.log 2>&1 || { cat setup.log; return 1; }
+    "$BIN/pihx" "$NAME" start > setup.log 2>&1 || { cat setup.log; return 1; }
+    docker exec "$NAME-openmrs-db" mysql -h127.0.0.1 -uroot -popenmrs -e \
+        'CREATE TABLE extra_db.marker2 (id INT); INSERT INTO extra_db.marker2 VALUES (2);' 2>/dev/null
+
+    run "$BIN/pihx" "$NAME" backup
+    assert_success
+    assert_output --partial 'openmrs-db: done'
+    run "$BIN/pihx" "$NAME" copy-backup latest --to=out
+    assert_success
+    "$BIN/pihx" "$RESTORED" create --services=openmrs-db,openmrs >/dev/null
+    ARCHIVE_PASSWORD="$BACKUP_ARCHIVE_PASSWORD" run timeout 300 "$BIN/pihx" "$RESTORED" initialize --from out
+    assert_success
+    run db_marker_in_volume "${RESTORED}_db-data"
+    assert_output 1
+    run db_root_query_in_volume "${RESTORED}_db-data" 'SELECT id FROM extra_db.marker2'
+    assert_output 2
+
+    # A database that doesn't exist fails the run, naming it. The backups container reads its env at
+    # creation: start recreates it with the new value (update would pull, and the stub image is local).
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_BACKUP_EXTRA_DATABASES 'extra_db missing_db'
+    "$BIN/pihx" "$NAME" start > setup.log 2>&1 || { cat setup.log; return 1; }
+    run "$BIN/pihx" "$NAME" backup
+    assert_failure
+    assert_output --partial missing_db
+    for bad in openmrs mysql 'a;b'; do
+        set_env_value "$NAME" openmrs-db OPENMRS_DB_BACKUP_EXTRA_DATABASES "$bad"
+        "$BIN/pihx" "$NAME" start > setup.log 2>&1 || { cat setup.log; return 1; }
+        run "$BIN/pihx" "$NAME" backup
+        assert_failure
+        assert_output --partial "isn't a database to add"
+    done
+}
+
 @test "copy-backup refuses a run that isn't complete, and backup needs the service running" {
     start_backed_up_instance "$NAME"
     "$BIN/pihx" "$NAME" stop >/dev/null 2>&1
