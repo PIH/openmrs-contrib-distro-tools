@@ -100,6 +100,29 @@ pihx <name> openmrs-db reset-accounts
 It stops the instance, sets the MySQL accounts to the passwords in the instance's files (with
 `reset-mysql-accounts`), and starts it again. Until it runs, the database reports unhealthy: its healthcheck already uses the new password.
 
+## Running SQL on the stopped database
+
+`pihx <name> start` starts the whole instance, OpenMRS included. To change the database before
+OpenMRS starts (e.g. a restored copy of another instance, whose scheduled tasks and integrations
+must be turned off first: [Copying an instance](../../docs/copying-an-instance.md)), use `sql` on the
+stopped instance:
+
+```bash
+pihx <name> openmrs-db sql                                    # a mysql> prompt
+pihx <name> openmrs-db sql -e 'SELECT COUNT(*) FROM users'    # a statement, or several
+pihx <name> openmrs-db sql < script.sql                       # a script
+```
+
+It starts `openmrs-db` alone (its own image, server options and volume), runs `mysql` as root on the
+`openmrs` database, and stops it again, whatever happens: the instance is left stopped. It holds the
+instance lock throughout. A script, or the statements given with `-e` (also `--execute=`), stops at
+the first error, with a non-zero status; the statements before it have been applied. The statements
+reach `mysql` on its standard input, never a command line. The client uses the
+`OPENMRS_DB_OPT_character_set_server` character set, so text arrives as written.
+
+It refuses while the instance is running: OpenMRS wouldn't see changes made under it. To work on a
+running instance's database, use `pihx <name> compose exec openmrs-db ...`.
+
 ## Restoring and summarizing
 
 `initialize` restores the database from the entries `openmrs-db.sql[.gz|.7z|.zip]`,

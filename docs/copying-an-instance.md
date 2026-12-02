@@ -148,9 +148,15 @@ docker exec -e MYSQL_PWD <name>-openmrs-db mysqldump -uroot --no-create-info \
     --skip-triggers openmrs <table> [<table>...] > keep.sql
 ```
 
-Loading it means deleting the copy's rows in those tables first (`DELETE FROM <table>`), then
-`source keep.sql`. The tables must have the same columns in both. `keep.sql` holds whatever those
-tables hold: treat it like the backup.
+To load it, delete the copy's rows in those tables, then load the file:
+
+```bash
+pihx <name> openmrs-db sql -e 'DELETE FROM <table>'
+pihx <name> openmrs-db sql < keep.sql
+```
+
+The tables must have the same columns in both. `keep.sql` holds whatever those tables hold: treat
+it like the backup.
 
 ## 4. Restore and summarize
 
@@ -178,63 +184,20 @@ restore](restore.md#checking-a-restore)).
 
 ### Working on the stopped database
 
-**Why.** Steps 5 and 6 change the restored database: turning off scheduled tasks, clearing
-endpoints, de-identifying. That has to happen before OpenMRS first starts, because once it's running
-it sends and serves whatever the database holds. But `pihx <name> start` starts everything,
-OpenMRS included, and pihx has no way to start only the database.
+Steps 5 and 6 change the restored database: turning off scheduled tasks, clearing endpoints,
+de-identifying. That has to happen before OpenMRS first starts, because once it's running it sends
+and serves whatever the database holds. `pihx <name> start` starts everything, OpenMRS included, so
+use `openmrs-db sql` instead ([openmrs-db](../services/openmrs-db/README.md#running-sql-on-the-stopped-database)):
 
-**How.** After `initialize`, the restored database is just files in the `<name>_db-data` volume.
-You can run a temporary MySQL server of your own on that volume, with no OpenMRS, make the
-changes, and shut it down again. The changes stay in the volume, and the instance's own database
-picks them up when the instance starts. (`summary` reads a stopped instance the same way.)
+```bash
+pihx <name> openmrs-db sql                                     # a mysql> prompt
+pihx <name> openmrs-db sql -e 'SELECT name FROM scheduler_task_config WHERE started = 1'
+pihx <name> openmrs-db sql < turn-off-integrations.sql         # a script
+```
 
-1. **Make sure the instance is stopped** (`pihx <name> stop`). Two MySQL servers using the same
-   files at once corrupt them.
-2. **Start the temporary server.** Use the same image as the instance (`OPENMRS_DB_IMAGE_NAME` and
-   `OPENMRS_DB_IMAGE_TAG` in `openmrs-db.env`), and the same character set if it sets a different
-   one. `--skip-networking` means nothing can connect to it over the network; you reach it only
-   through `docker exec`:
-
-   ```bash
-   docker run -d --name <name>-prep -v <name>_db-data:/var/lib/mysql \
-       <OPENMRS_DB_IMAGE_NAME>:<OPENMRS_DB_IMAGE_TAG> --skip-networking \
-       --character-set-server=utf8 --collation-server=utf8_general_ci
-   ```
-
-3. **Wait until it's ready.** Follow its log until it says `ready for connections`, then Ctrl-C (that
-   stops following the log, not the server). A large database can take a few minutes:
-
-   ```bash
-   docker logs -f <name>-prep
-   ```
-
-4. **Connect.** The root password is the target instance's own (`OPENMRS_DB_ROOT_PASSWORD` in its
-   `openmrs-db.env`): `initialize` set it. Reading it with `read -s` keeps it off the screen and out
-   of the shell history:
-
-   ```bash
-   read -rsp 'Root password: ' MYSQL_PWD; echo
-   export MYSQL_PWD
-   docker exec -it -e MYSQL_PWD <name>-prep mysql -uroot --default-character-set=utf8 openmrs
-   ```
-
-   That opens a `mysql>` prompt on the restored `openmrs` database, where you run the queries in
-   steps 5 and 6. To run a whole script file instead:
-
-   ```bash
-   docker exec -i -e MYSQL_PWD <name>-prep mysql -uroot --default-character-set=utf8 openmrs < script.sql
-   ```
-
-5. **Stop and remove the temporary server** when you're done. Give it time to shut down cleanly
-   (`-t 300`: up to five minutes), so everything is written to the volume:
-
-   ```bash
-   docker stop -t 300 <name>-prep
-   docker rm <name>-prep
-   unset MYSQL_PWD
-   ```
-
-Only then start the instance (step 7).
+Each run starts the database alone, runs the SQL as root on the `openmrs` database, and stops the
+database again, leaving the instance stopped. A script stops at its first error, with a non-zero
+status. The queries in steps 5 and 6 can be run any of these ways.
 
 ## 5. Outbound communication
 
@@ -445,7 +408,7 @@ What a `refresh` (or `copy`) command would have to do, in the order above:
 - Fetch and verify the run (sizes, or a checksum the run carries), or take a directory as
   `initialize` does.
 - Keep the chosen target tables, remove only the volumes being restored, `initialize`.
-- Run the distribution's own scripts on the stopped database, in a throwaway server as above: one
+- Run the distribution's own scripts on the stopped database (`openmrs-db sql`): one
   that turns off outbound communication (always, for a copy), and one that de-identifies (when
   asked). The scripts come from the distribution, as DHIS2's test-copy script comes from its
   service, since only the distribution knows its tables. Clear `search.indexVersion` after

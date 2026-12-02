@@ -1,0 +1,85 @@
+#!/bin/bash
+# Runs SQL on the stopped instance's database, with nothing else of the instance running.
+#
+# Usage: pihx <instance> openmrs-db sql                   a mysql prompt, at a terminal
+#        pihx <instance> openmrs-db sql -e '<statements>'  e.g. a query or an update
+#        pihx <instance> openmrs-db sql < script.sql       a script, stopping at its first error
+#
+# Statements given with -e (or --execute=) reach mysql on its standard input, like a script, not
+# on a command line, where the host's ps would show them.
+#
+# For changes that must be made before OpenMRS starts, e.g. on a restored copy of another instance:
+# turning off its scheduled tasks and integrations, or de-identifying it
+# (docs/copying-an-instance.md). `pihx <instance> start` always starts OpenMRS too, which would start
+# sending and serving whatever the database holds.
+#
+# The instance must be stopped: OpenMRS wouldn't see changes made under it (on a running instance,
+# `pihx <instance> compose exec openmrs-db ...` reaches the database). openmrs-db is started alone,
+# as the instance's own compose service (its image, server options and volume), mysql runs in it as
+# root on the openmrs database, and openmrs-db is stopped again, whatever happens: the instance is
+# left stopped. The root password reaches mysql as MYSQL_PWD, never on a command line. Run through
+# pihx, which holds the instance lock and sets the environment (pihx/script.py).
+set -euo pipefail
+
+die() { echo "error: $*" >&2; exit 1; }
+compose() { docker compose --project-directory "$PIHX_INSTANCE_DIR" "$@"; }
+
+usage="usage: pihx $PIHX_INSTANCE openmrs-db sql [-e '<statements>' | < script.sql]"
+statements=""
+case $# in
+    0) ;;
+    1) case "$1" in
+           --execute=?*) statements="${1#--execute=}" ;;
+           *) die "$usage" ;;
+       esac ;;
+    2) [ "$1" = -e ] && [ -n "$2" ] || die "$usage"
+       statements="$2" ;;
+    *) die "$usage" ;;
+esac
+
+volume="${SERVICE_NAME}_db-data"
+docker volume inspect "$volume" >/dev/null 2>&1 ||
+    die "$volume doesn't exist -- no database to work on (initialize or start the instance first)"
+
+db="$SERVICE_NAME-openmrs-db"
+running=$(docker ps --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" \
+    --filter "status=running" --format '{{.Names}}' | grep -vx "$db" || true)
+if [ -n "$running" ]; then
+    die "the instance is running ($(echo "$running" | tr '\n' ' ' | sed 's/ $//')): stop it first (pihx $PIHX_INSTANCE stop). To work on its running database instead: pihx $PIHX_INSTANCE compose exec openmrs-db ..."
+fi
+
+# Whatever happens from here, openmrs-db is stopped and removed again. A long timeout: InnoDB
+# writes everything out on a clean shutdown, and a large database can take a while.
+stop_db() {
+    echo "Stopping openmrs-db" >&2
+    compose stop --timeout 300 openmrs-db >/dev/null 2>&1 || true
+    compose rm -f openmrs-db >/dev/null 2>&1 || true
+}
+trap stop_db EXIT
+
+echo "Starting openmrs-db alone" >&2
+compose up -d --no-deps openmrs-db >/dev/null 2>&1 || die "couldn't start openmrs-db (pihx $PIHX_INSTANCE logs openmrs-db)"
+# A large data directory can spend a long time in crash recovery first.
+"$PIHX_TOOLS/utils/wait-for-healthy.sh" --container="$db" --timeout=3600 >/dev/null ||
+    die "$db didn't become healthy (pihx $PIHX_INSTANCE logs openmrs-db)"
+
+# The client in the database's image (MariaDB 11+ images have only mariadb), in the server's
+# character set when the instance sets one, so text in a script arrives as written.
+client_args=(-uroot)
+[ -z "${OPENMRS_DB_OPT_character_set_server:-}" ] ||
+    client_args+=("--default-character-set=$OPENMRS_DB_OPT_character_set_server")
+export MYSQL_PWD="$OPENMRS_DB_ROOT_PASSWORD"
+client='client=$(command -v mysql || command -v mariadb); exec "$client" "$@" openmrs'
+
+status=0
+if [ -n "$statements" ]; then
+    printf '%s\n' "$statements" | docker exec -i -e MYSQL_PWD "$db" sh -c "$client" sh "${client_args[@]}" || status=$?
+    [ "$status" -eq 0 ] || echo "error: the SQL failed (exit $status); statements before the failing one were applied" >&2
+elif [ -t 0 ]; then
+    docker exec -it -e MYSQL_PWD "$db" sh -c "$client" sh "${client_args[@]}" || status=$?
+else
+    # Batch mode stops at a script's first error, with a non-zero status.
+    docker exec -i -e MYSQL_PWD "$db" sh -c "$client" sh "${client_args[@]}" || status=$?
+    [ "$status" -eq 0 ] || echo "error: the SQL failed (exit $status); statements before the failing one were applied" >&2
+fi
+exit "$status"

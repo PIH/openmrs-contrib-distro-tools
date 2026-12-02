@@ -202,6 +202,81 @@ in_volume() { # <volume> <sh command>
     assert_output --partial "openmrs-db-accounts failed"
 }
 
+@test "openmrs-db sql runs a script on the stopped database with nothing else started, and leaves it stopped" {
+    OPENMRS_IMAGE_NAME="$STUB_OPENMRS_IMAGE" OPENMRS_IMAGE_TAG=latest \
+        "$BIN/pihx" "$NAME" create --services=openmrs-db,openmrs >/dev/null
+    printf '%s\n' "OPENMRS_DB_ROOT_PASSWORD='s3cret-root'" >> "$DIR/openmrs-db.env"
+    run "$BIN/pihx" "$NAME" openmrs-db sql < /dev/null
+    assert_failure
+    assert_output --partial "${NAME}_db-data doesn't exist -- no database to work on"
+    write_tiny_dump run/openmrs-db.sql
+    run timeout 300 "$BIN/pihx" "$NAME" initialize --from "$BATS_TEST_TMPDIR/run"
+    assert_success
+
+    run "$BIN/pihx" "$NAME" openmrs-db sql <<< 'UPDATE marker SET id = 2;'
+    assert_success
+    assert_output --partial "Starting openmrs-db alone"
+    assert_output --partial "Stopping openmrs-db"
+    refute_output --partial 's3cret'
+    # nothing of the instance is left, and OpenMRS never ran
+    assert_equal "$(docker ps -aq --filter "label=com.docker.compose.project=$NAME")" ""
+    run "$BIN/pihx" "$NAME" openmrs-db sql <<< 'SELECT id FROM marker;'
+    assert_success
+    assert_line 2
+
+    # a failing script fails, keeps what ran before the error, and still leaves the database stopped
+    run "$BIN/pihx" "$NAME" openmrs-db sql <<< $'UPDATE marker SET id = 3;\nSELEC oops;\nUPDATE marker SET id = 4;'
+    assert_failure
+    assert_output --partial "error: the SQL failed"
+    assert_equal "$(docker ps -aq --filter "label=com.docker.compose.project=$NAME")" ""
+    run "$BIN/pihx" "$NAME" openmrs-db sql <<< 'SELECT id FROM marker;'
+    assert_line 3
+
+    # a statement given on the command line, either spelling
+    run "$BIN/pihx" "$NAME" openmrs-db sql -e 'UPDATE marker SET id = 5'
+    assert_success
+    run "$BIN/pihx" "$NAME" openmrs-db sql --execute='SELECT id FROM marker'
+    assert_success
+    assert_line 5
+    run "$BIN/pihx" "$NAME" openmrs-db sql -e 'SELEC oops'
+    assert_failure
+    assert_output --partial "error: the SQL failed"
+    assert_equal "$(docker ps -aq --filter "label=com.docker.compose.project=$NAME")" ""
+
+    # anything else is refused, before the database starts
+    run "$BIN/pihx" "$NAME" openmrs-db sql extra
+    assert_failure
+    assert_output --partial "usage: pihx $NAME openmrs-db sql"
+    run "$BIN/pihx" "$NAME" openmrs-db sql -e
+    assert_failure
+    assert_output --partial "usage: pihx $NAME openmrs-db sql"
+    run "$BIN/pihx" "$NAME" openmrs-db sql -e ''
+    assert_failure
+    assert_output --partial "usage: pihx $NAME openmrs-db sql"
+    run "$BIN/pihx" "$NAME" openmrs-db sql --execute=
+    assert_failure
+    assert_output --partial "usage: pihx $NAME openmrs-db sql"
+    run "$BIN/pihx" "$NAME" openmrs-db sql -e 'SELECT 1' extra
+    assert_failure
+    assert_output --partial "usage: pihx $NAME openmrs-db sql"
+    refute_output --partial "Starting openmrs-db"
+}
+
+@test "openmrs-db sql refuses while the instance is running, and leaves it running" {
+    OPENMRS_IMAGE_NAME="$STUB_OPENMRS_IMAGE" OPENMRS_IMAGE_TAG=latest \
+        "$BIN/pihx" "$NAME" create --services=openmrs-db,openmrs >/dev/null
+    write_tiny_dump run/openmrs-db.sql
+    run timeout 300 "$BIN/pihx" "$NAME" initialize --from "$BATS_TEST_TMPDIR/run"
+    assert_success
+    "$BIN/pihx" "$NAME" start >/dev/null 2>&1
+    run "$BIN/pihx" "$NAME" openmrs-db sql <<< 'SELECT 1;'
+    assert_failure
+    assert_output --partial "the instance is running ("
+    assert_output --partial "$NAME-openmrs"
+    assert_output --partial "stop it first (pihx $NAME stop)"
+    assert_equal "$(docker inspect -f '{{.State.Running}}' "$NAME-openmrs-db")" true
+}
+
 @test "_start is refused from a shell, even with PIHX_LOCK_HELD set" {
     "$BIN/pihx" "$NAME" create --services=openmrs-db >/dev/null
     run "$BIN/pihx" "$NAME" _start
