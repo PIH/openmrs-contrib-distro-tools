@@ -148,6 +148,18 @@ db_query_in_volume() { # <volume> <sql>
     docker rm -f "$c" >/dev/null
 }
 
+# As db_query_in_volume, as root (the instance's default root password), with no default database:
+# for databases other than openmrs, which the openmrs account can't read.
+db_root_query_in_volume() { # <volume> <sql>
+    local c
+    c="$(res verify-db)"
+    docker run -d --name "$c" -v "$1:/var/lib/mysql" "$MYSQL_IMAGE" >/dev/null
+    if wait_for_mysql "$c" root openmrs 90; then
+        docker exec "$c" mysql -h127.0.0.1 -uroot -popenmrs -N -e "$2" 2>&1 | grep -v 'Using a password' || true
+    fi
+    docker rm -f "$c" >/dev/null
+}
+
 db_marker_in_volume() { # <volume>
     db_query_in_volume "$1" 'SELECT id FROM marker'
 }
