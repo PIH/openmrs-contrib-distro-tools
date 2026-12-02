@@ -141,6 +141,10 @@ azcopy copy "<BACKUP_AZURE_URL>/<BACKUP_AZURE_PATH>/<run>/?<SAS with read and li
 ARCHIVE_PASSWORD=<the archive password> pihx <name> initialize --from /tmp/<run>
 ```
 
+**Into another environment** (production into test, test into development), what the copy brings
+with it, from its users and integrations to patient data, is in [Copying an instance to another
+environment](copying-an-instance.md).
+
 `pihx <name> summary` covers every backed-up service, so a source summarized after its backup and
 the restored instance summarized before its first start compare with one `diff`: `[biometrics]`
 (each table's rows), `[openhim]` (each collection's documents and the newest transaction) and

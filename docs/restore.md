@@ -9,6 +9,10 @@ pihx <name> initialize --from <dir>
 pihx <name> initialize --from-image <image> [--pull]
 ```
 
+To restore one instance's backup into another environment (production into test, test into
+development), follow [Copying an instance to another environment](copying-an-instance.md): it covers
+what the copy brings from its source and what to do about it before the first start.
+
 It runs only on an instance that has never been started, and refuses if any volume a service's
 restore would write exists, so it can't overwrite data.
 
