@@ -114,14 +114,21 @@ pihx <name> openmrs-db sql < script.sql                       # a script
 ```
 
 It starts `openmrs-db` alone (its own image, server options and volume), runs `mysql` as root on the
-`openmrs` database, and stops it again, whatever happens: the instance is left stopped. It holds the
-instance lock throughout. A script, or the statements given with `-e` (also `--execute=`), stops at
-the first error, with a non-zero status; the statements before it have been applied. The statements
-reach `mysql` on its standard input, never a command line. The client uses the
-`OPENMRS_DB_OPT_character_set_server` character set, so text arrives as written.
+`openmrs` database, and stops it again, also after an error or Ctrl-C: the instance is left stopped.
+It holds the instance lock throughout. A script, or the statements given with `-e` (also
+`--execute=`), stops at the first error, with a non-zero status; the statements before it have been
+applied. Ctrl-C stops a script or statement part way; the statements that had finished stay applied.
+The client uses the `OPENMRS_DB_OPT_character_set_server` character set, so text arrives as written.
 
-It refuses while the instance is running: OpenMRS wouldn't see changes made under it. To work on a
-running instance's database, use `pihx <name> compose exec openmrs-db ...`.
+**Statements given with `-e` are on pihx's command line**, so the host's `ps` and your shell history
+show them. Put anything sensitive (a password, a person's details) in a file and pass it on standard
+input (`< script.sql`).
+
+It refuses while any container of the instance is running or restarting, `openmrs-db` included:
+OpenMRS wouldn't see changes made under it. To work on a running instance's database, use
+`pihx <name> compose exec openmrs-db ...`. If `openmrs-db` doesn't start, its log is kept in the
+instance directory as `openmrs-db-sql.log`, readable by its owner only (a database's errors can quote
+rows).
 
 ## Restoring and summarizing
 

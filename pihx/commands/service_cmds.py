@@ -74,6 +74,8 @@ def cmd_service(name, service, args):
     # Tells a pihx the command runs (e.g. `_start`) that this process holds the lock.
     extra = {lifecycle.LOCK_HELD: inst.name} if locked else None
     with holding:
+        # Ctrl-C reaches the command, and pihx waits for it to clean up (e.g. stop a database it
+        # started) before the lock is released.
         result = script.run(inst, path, rest, extra_env=extra, service=svc,
-                            label=f"{service} {command}")
+                            label=f"{service} {command}", forward_signals=True)
     return exit_status(result.returncode)

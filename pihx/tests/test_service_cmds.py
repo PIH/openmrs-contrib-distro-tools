@@ -1,4 +1,5 @@
 import os
+import signal
 import stat
 
 from pihx import instance, lock, services
@@ -122,6 +123,26 @@ class CommandsTest(ServiceCommandTest):
         status, _, err = run(["kz", "nosuch"])
         self.assertEqual(status, 2)
         self.assertIn("unknown command 'nosuch'", err)
+
+    def test_ctrl_c_reaches_the_command_and_pihx_waits_for_its_clean_up_holding_the_lock(self):
+        # As without a terminal, where Ctrl-C reaches only pihx: the command signals its parent (this
+        # process, running pihx), which must pass it on and wait, not kill the command.
+        out = self.root / "out"
+        path = self.app / "commands" / "hello"
+        write(path, "#!/bin/bash\n"
+                    f'trap \'cat "$PIHX_INSTANCE_DIR/.lock" > {out}\' EXIT\n'
+                    "sleep 30 &\n"
+                    'kill -INT "$PPID"\n'
+                    'wait "$!"\n'
+                    "echo not-interrupted >> " + str(out) + "\n")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        before = signal.getsignal(signal.SIGINT)
+        status, _, err = run(["kz", "app", "hello"])
+        self.assertEqual(status, 130, err)
+        self.assertIn("pihx kz app hello", out.read_text())
+        self.assertNotIn("not-interrupted", out.read_text())
+        self.assertIs(signal.getsignal(signal.SIGINT), before)
+        self.assertIsNone(lock.holder(self.inst()))
 
     def test_a_script_that_cant_start_is_an_error_naming_it(self):
         write(self.app / "commands" / "hello", "no shebang, not executable\n")

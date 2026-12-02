@@ -226,7 +226,9 @@ line, so a before-and-after pair can be diffed. **No secrets and no row contents
 that have the service. `pihx <instance> <svc>` lists them with the first comment line after the
 shebang of each, so write one. A command holds the instance lock while it runs, so no other command
 changes the instance meanwhile, unless one of its first ten lines is `# pihx: no-lock`, which a
-command that only reads should carry. Its exit status is `pihx`'s.
+command that only reads should carry. Its exit status is `pihx`'s. Ctrl-C (and SIGTERM, SIGHUP) is
+passed on to the command, and `pihx` waits for it to exit, still holding the lock, so a command
+that starts something can stop it again in an `EXIT` trap.
 
 ### What a script's environment holds
 

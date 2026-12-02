@@ -11,6 +11,7 @@ the compose files resolve against it).
 
 The environment holds the instance's secrets: scripts must not print it (no `env`, `set -x`)."""
 
+import signal
 import subprocess
 
 from pihx import compose as compose_module
@@ -31,13 +32,42 @@ def environment(inst, extra_env=None, service=None, extra_files=()):
     return {**env, **own}
 
 
-def run(inst, path, args=(), extra_env=None, service=None, label=None, extra_files=(), **kwargs):
+def run(inst, path, args=(), extra_env=None, service=None, label=None, extra_files=(),
+        forward_signals=False, **kwargs):
     """Runs <path> with <args> in environment(inst, extra_env, service, extra_files); kwargs go to
     subprocess.run (output isn't captured unless they say so). Returns the CompletedProcess; raises
-    CliError if the script can't be started (<label> names it in the message, default its path)."""
+    CliError if the script can't be started (<label> names it in the message, default its path).
+
+    With <forward_signals>, Ctrl-C (SIGINT), SIGTERM and SIGHUP are passed on to the script and pihx
+    waits for it to finish, instead of subprocess.run's default of killing it at once: a command
+    that cleans up after itself (e.g. stops a database it started) gets to, while pihx still holds
+    the instance lock."""
+    env = environment(inst, extra_env, service, extra_files)
     try:
-        return subprocess.run([str(path), *args],
-                              env=environment(inst, extra_env, service, extra_files),
-                              **kwargs)
+        if not forward_signals:
+            return subprocess.run([str(path), *args], env=env, **kwargs)
+        return _run_forwarding_signals([str(path), *args], env)
     except OSError as e:
         raise CliError(f"{label or path} couldn't run: {e.strerror or type(e).__name__}") from None
+
+
+FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def _run_forwarding_signals(argv, env):
+    """Runs <argv>, passing FORWARDED_SIGNALS on to it until it exits, and returns its
+    CompletedProcess. At a terminal, Ctrl-C reaches the script too (it's in pihx's process group), so
+    it may get SIGINT twice; a shell script's EXIT trap runs once either way."""
+    process = subprocess.Popen(argv, env=env)
+
+    def forward(signum, _frame):
+        if process.poll() is None:
+            process.send_signal(signum)
+
+    previous = {signum: signal.signal(signum, forward) for signum in FORWARDED_SIGNALS}
+    try:
+        returncode = process.wait()
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    return subprocess.CompletedProcess(argv, returncode)

@@ -107,8 +107,8 @@ What has to agree before restoring:
    ```
 
    On a development machine, `pihx <name> destroy` and `create` do the same and archive the target
-   first ([Archive and destroy](instances.md#archive-and-destroy)). `destroy` refuses on a Puppet
-   host.
+   first ([Archive and destroy](instances.md#archive-and-destroy)); `destroy` keeps
+   `<name>_backups` unless given `--include-backups`. `destroy` refuses on a Puppet host.
 
 ### What to restore
 
@@ -129,8 +129,13 @@ For OpenMRS's two volumes:
   attachments are missing (the rows that point to them stay, and viewing one fails). Keeping the
   target's gives a data directory belonging to another database, with nothing gained: its
   configuration comes from the image, and its runtime properties are written from `openmrs.env`.
-  If you keep it anyway, delete its `lucene` directory and its `configuration_checksums` before the first start
-  (see [De-identification](#6-de-identification) for the search index).
+  If you keep it anyway, delete its search index and Initializer's checksums before the first start,
+  with the instance stopped (see [De-identification](#6-de-identification) for the search index):
+
+  ```bash
+  docker run --rm -v <name>_openmrs-data:/data alpine:3.21 rm -rf /data/lucene
+  openmrs-utils clear-configuration-checksums --volume=<name>_openmrs-data
+  ```
 
 Other services' volumes follow the same choice; [Restoring](backups.md#restoring) lists what each
 restore brings and what it needs.
@@ -146,7 +151,11 @@ database](#working-on-the-stopped-database)):
 read -rsp 'Root password: ' MYSQL_PWD; echo; export MYSQL_PWD
 docker exec -e MYSQL_PWD <name>-openmrs-db mysqldump -uroot --no-create-info \
     --skip-triggers openmrs <table> [<table>...] > keep.sql
+unset MYSQL_PWD
 ```
+
+(On a MariaDB 11+ image, which has only the `mariadb-*` tools, use `mariadb-dump` in place of
+`mysqldump`.)
 
 To load it, delete the copy's rows in those tables, then load the file:
 
@@ -197,7 +206,9 @@ pihx <name> openmrs-db sql < turn-off-integrations.sql         # a script
 
 Each run starts the database alone, runs the SQL as root on the `openmrs` database, and stops the
 database again, leaving the instance stopped. A script stops at its first error, with a non-zero
-status. The queries in steps 5 and 6 can be run any of these ways.
+status. The queries in steps 5 and 6 can be run any of these ways, but statements given with `-e`
+show in the host's `ps` and your shell history: anything holding a person's details or a secret
+goes in a script file.
 
 ## 5. Outbound communication
 
@@ -291,7 +302,9 @@ look, not a complete list:
   ([Carrying over runtime properties](restore.md#carrying-over-runtime-properties)). Carry over only
   what the copy should use.
 - **Other services in the instance**: DHIS2 has `DHIS2_TEST_COPY=true`, which turns off its email,
-  SMS, sync and sending jobs at every start ([dhis2](../services/dhis2/README.md#a-copy-of-production));
+  SMS, sync and sending jobs at each `pihx <name> start` or `update`, before DHIS2 starts; not after
+  a host reboot or a Docker restart, which bring DHIS2 back without it
+  ([dhis2](../services/dhis2/README.md#a-copy-of-production));
   OpenHIM's channels and mediators route to the systems they're configured for; PETL writes to the
   warehouse its settings name; a biometrics license activates as a new machine.
 - **The target's backups.** The `backups` service uploads to the target's own destination: decide
@@ -321,26 +334,27 @@ schema. What it changes, and what it doesn't:
 | It changes | It doesn't change |
 |---|---|
 | free-text obs (`value_text`), except values pointing at metadata | birthdates, gender, death dates |
-| patient identifiers (new ones, with a valid check digit) | usernames, system ids, providers' own names and identifiers |
+| patient identifiers (new ones, made from each identifier's row id, with a check digit; it pads them to 6 characters, so from about 24 million identifier rows they'd be cut short and could repeat) | usernames, system ids, providers' own names and identifiers |
 | every person's names, staff included (given and family; middle and second family names removed) | other person attributes than the two it names |
 | every person's addresses (address1, address2, county/district, coordinates) | other address fields (city, cell, ...) |
 | two person attributes, by name (mother's name, phone number) | free text outside `obs`: orders' instructions, notes, allergy comments, visit and encounter attributes |
 | contact obs (name, phone, address), by concept UUID | `obs.comments`, complex obs files (`value_complex` names files in the data directory) |
 | `idgen_remote_source` (addresses and credentials) | audit and history tables, HL7 and other message queues (they hold whole messages), saved reports and cohorts, modules' own tables, other databases in the dump |
 
-To see what the copy holds, list every text column in tables with rows:
+To see what the copy holds, list every column that can hold text, in every table:
 
 ```sql
-SELECT c.table_name, c.column_name, c.data_type
-  FROM information_schema.columns c
-  JOIN information_schema.tables t
-    ON t.table_schema = c.table_schema AND t.table_name = c.table_name
- WHERE c.table_schema = 'openmrs' AND t.table_rows > 0
-   AND c.data_type IN ('char', 'varchar', 'text', 'mediumtext', 'longtext', 'blob', 'mediumblob', 'longblob')
- ORDER BY c.table_name, c.column_name;
+SELECT table_name, column_name, data_type
+  FROM information_schema.columns
+ WHERE table_schema = 'openmrs'
+   AND data_type IN ('char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext',
+                     'tinyblob', 'blob', 'mediumblob', 'longblob', 'json', 'enum', 'set')
+ ORDER BY table_name, column_name;
 ```
 
-Decide for each whether it can hold something identifying. Then also:
+(`information_schema.tables.table_rows` would narrow it to tables with rows, but for InnoDB it's an
+estimate that can say 0 for a table that has some: `SELECT COUNT(*)` a table to be sure.) Decide
+for each column whether it can hold something identifying. Then also:
 
 - **Identifiers** must still be valid for the distribution (format, check digit) if people will
   search or register patients on the copy. Identifiers of other types (national ids) need their
@@ -350,7 +364,8 @@ Decide for each whether it can hold something identifying. Then also:
 - **Search index**: OpenMRS's Lucene index holds names and identifiers. After changing them in SQL,
   delete the global property `search.indexVersion` (`DELETE FROM global_property WHERE property =
   'search.indexVersion'`): OpenMRS rebuilds the whole index on the next start when it's missing.
-  And delete the index itself (`lucene/` in `openmrs-data`), so the old one is never served.
+  And delete the index itself, so the old one is never served, with the instance stopped:
+  `docker run --rm -v <name>_openmrs-data:/data alpine:3.21 rm -rf /data/lucene`.
 - **Other databases in the dump** (`OPENMRS_DB_BACKUP_EXTRA_DATABASES`) need the same review.
 
 ### The data directory
@@ -363,8 +378,9 @@ files per directory, without their contents):
   them leaves obs that point to missing files.
 - `lucene/`: the search index, above.
 - Files that modules write: report outputs, exports, queued messages (e.g. `activemq-data/`), logs.
-- `openmrs-runtime.properties.restored`: the source's secrets rather than patient data; delete it
-  once you've taken what you need.
+- `openmrs-runtime.properties.restored` (or `.restored.2`, `.restored.3`, ... when the source was
+  itself restored): the source's secrets rather than patient data; delete them once you've taken
+  what you need.
 
 Starting `openmrs-data` empty instead ([What to restore](#what-to-restore)) avoids all of it, at the
 cost of the files being missing.
@@ -388,7 +404,9 @@ identifying values to check them, and don't paste them anywhere.
 1. **Keep it unreachable** until the checks are done, if it should be: publish its HTTP port on the
    host's loopback only: `OPENMRS_HTTP_PORT=127.0.0.1:<port>` in `openmrs.env`. On a Puppet host,
    edit the file while the instance is held; the first apply after the hold writes the declared
-   `http_port` back. Reach it with an SSH tunnel (`ssh -L <port>:127.0.0.1:<port> <host>`).
+   `http_port` back. Reach it with an SSH tunnel (`ssh -L <port>:127.0.0.1:<port> <host>`). A
+   reverse proxy on the same host that forwards to that port still reaches it: check the host has
+   none for this port.
 2. `pihx <name> start` and `pihx <name> wait`. OpenMRS runs the image's Liquibase changes,
    Initializer and the search index rebuild: a large copy takes a while.
 3. Check the logs for connection attempts to systems it shouldn't reach (with the firewall rule,
@@ -396,7 +414,7 @@ identifying values to check them, and don't paste them anywhere.
 4. Check the application: logins, a patient search, a few pages; the distribution's smoke tests.
 5. Open it to its users (the normal `OPENMRS_HTTP_PORT`, `pihx <name> start`), and remove the hold
    (`sudo rm /etc/puppet/build-disabled-<instance>`) on a Puppet host.
-6. Delete the run directory, `keep.sql` and the `.restored` runtime properties: each holds the
+6. Delete the run directory, `keep.sql` and the `.restored*` runtime properties: each holds the
    source's data or secrets.
 
 ## Turning this into a command
