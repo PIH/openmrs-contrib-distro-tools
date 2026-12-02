@@ -23,6 +23,11 @@ on:
         required: false
         type: string
         default: 'distro/target/distro/web'
+      platforms:
+        description: Comma-separated platforms to build the image for (e.g. linux/amd64 for an image that only builds there); the default is build-and-push-docker's
+        required: false
+        type: string
+        default: 'linux/amd64,linux/arm64'
       publish_existing_tag:
         description: Leave empty for a normal release. Only to publish a tag that a failed release already pushed but never published (release:prepare pushed the tag, release:perform failed) - runs release:perform alone, from that tag.
         required: false
@@ -104,6 +109,7 @@ jobs:
           version: ${{ steps.released-version.outputs.version }}
           dockerhub_password: ${{ secrets.DOCKERHUB_PASSWORD }}
           image_variants: ${{ inputs.image_variants }}
+          platforms: ${{ inputs.platforms }}
 
       # release:prepare only bumps the working copy to the next SNAPSHOT and commits/pushes it -
       # it never deploys that snapshot itself. That push also doesn't trigger the push-based
@@ -129,3 +135,4 @@ jobs:
           version: ${{ steps.next-snapshot.outputs.version }}
           dockerhub_password: ${{ secrets.DOCKERHUB_PASSWORD }}
           image_variants: ${{ inputs.image_variants }}
+          platforms: ${{ inputs.platforms }}

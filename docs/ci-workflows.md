@@ -249,6 +249,24 @@ only once — every tag is built from the same Docker context. The variants are 
 another after the `latest` and version tags are pushed, and each is a full multi-arch build, so each
 one adds noticeably to the job's run time.
 
+### Docker context and platforms
+
+Each of the four takes two more optional inputs, passed to `build-and-push-docker`:
+
+- `docker_context`: the Docker build context, relative to the repo root (default
+  `distro/target/distro/web`, a distro with a `distro/` module). The release workflows build the
+  released version from `target/checkout/<docker_context>`.
+- `platforms`: what to build the image for (default `linux/amd64,linux/arm64`, the action's own).
+
+kazakhstan-emr, a single-module build whose image is CentOS 6 with an x64 JRE, passes both:
+
+```yaml
+    with:
+      image_name: partnersinhealth/kazakhstan-emr
+      docker_context: target/distro/web
+      platforms: linux/amd64
+```
+
 ## Seed image builds
 
 `.github/workflows/build-seeded-image.yml` is a [reusable
