@@ -43,7 +43,7 @@ tools directory.
 - **`create`** writes the values you have set in your shell, each to the file of the service that
   knows it: `instance.env` for a name in `instance.env.defaults` (`TZ`); the service whose
   `env.defaults` defines the name; otherwise the first service, by name, that captures its prefix
-  (`OMRS_EXTRA_*` for openmrs, `OPENMRS_DB_OPT_*` for openmrs-db) or whose compose files mention it. A
+  (`OMRS_EXTRA_*` for openmrs, `OPENMRS_DB_OPT_*` and `OPENMRS_DB_ACCOUNT_*` for openmrs-db) or whose compose files mention it. A
   variable with no default that a service requires (e.g. `PETL_MYSQL_PASSWORD`) has to be set, or
   `create` and `add-service` refuse, quoting the message. So a settings file you source first works,
   as long as it `export`s each variable (plain `KEY=value` lines only set shell variables, which

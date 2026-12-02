@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # openmrs-docker <name> create (pihx's, with openmrs-db,openmrs by default) captures OMRS_EXTRA_*,
-# OPENMRS_DB_OPT_* and each service's own variables from the calling shell into the instance's env
+# OPENMRS_DB_OPT_*, OPENMRS_DB_ACCOUNT_* and each service's own variables from the calling shell into the instance's env
 # files (one per service, plus instance.env), each value single-quoted, so bash and Docker Compose
 # both read it literally; what isn't set comes from the services' defaults.
 
@@ -59,6 +59,18 @@ assert_env_files_unchanged() {
     run cat "$(env_file_of "$NAME" openmrs-db)"
     assert_output --partial "OPENMRS_DB_OPT_log_bin='mysql-bin'"
     assert_output --partial "OPENMRS_DB_OPT_skip_name_resolve=''"
+}
+
+@test "captures OPENMRS_DB_ACCOUNT_* variables into openmrs-db.env" {
+    NAME="$(instance)"
+    OPENMRS_DB_ACCOUNT_REPORTS_USER=reports-user OPENMRS_DB_ACCOUNT_REPORTS_PASSWORD=secret \
+        OPENMRS_DB_ACCOUNT_REPORTS_GRANTS='ALL ON bahmni_reports.*' OPENMRS_DB_ACCOUNT_REPORTS_DATABASES=bahmni_reports \
+        "$BIN/openmrs-docker" "$NAME" create >/dev/null 2>&1
+    run cat "$(env_file_of "$NAME" openmrs-db)"
+    assert_output --partial "OPENMRS_DB_ACCOUNT_REPORTS_USER='reports-user'"
+    assert_output --partial "OPENMRS_DB_ACCOUNT_REPORTS_PASSWORD='secret'"
+    assert_output --partial "OPENMRS_DB_ACCOUNT_REPORTS_GRANTS='ALL ON bahmni_reports.*'"
+    assert_output --partial "OPENMRS_DB_ACCOUNT_REPORTS_DATABASES='bahmni_reports'"
 }
 
 @test "add-service doesn't duplicate lower-case env names, and refuses a service the instance has" {

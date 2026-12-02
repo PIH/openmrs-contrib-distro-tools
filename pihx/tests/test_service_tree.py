@@ -56,7 +56,7 @@ class ServiceTreeTest(unittest.TestCase):
 
     def test_manifests_follow_the_old_directives(self):
         self.assertEqual(SERVICES["openmrs-db"].manifest.setup, ["openmrs-db-accounts"])
-        self.assertEqual(SERVICES["openmrs-db"].manifest.capture_env, ["OPENMRS_DB_OPT_"])
+        self.assertEqual(SERVICES["openmrs-db"].manifest.capture_env, ["OPENMRS_DB_OPT_", "OPENMRS_DB_ACCOUNT_"])
         self.assertEqual(SERVICES["openmrs"].manifest.capture_env, ["OMRS_EXTRA_"])
         self.assertEqual(SERVICES["openmrs"].manifest.requires, ["openmrs-db"])
         self.assertEqual(SERVICES["sqlserver"].manifest.setup, ["sqlserver-setup"])

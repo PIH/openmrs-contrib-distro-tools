@@ -85,7 +85,7 @@ and `test/static/services.bats` check every service in the tree against the conv
 
 ```yaml
 description: The OpenMRS database (MySQL or MariaDB), and the setup that makes sure its accounts exist
-capture-env: [OPENMRS_DB_OPT_]
+capture-env: [OPENMRS_DB_OPT_, OPENMRS_DB_ACCOUNT_]
 setup: [openmrs-db-accounts]
 backup: scripts/backup.sh
 restore:
