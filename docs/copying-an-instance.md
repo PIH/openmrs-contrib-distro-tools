@@ -178,31 +178,63 @@ restore](restore.md#checking-a-restore)).
 
 ### Working on the stopped database
 
-Steps 5 and 6 read and change the restored database before OpenMRS first starts. pihx can't start
-`openmrs-db` alone (`start` brings up everything, and `compose up` isn't allowed), so start a
-throwaway server on the volume, as `summary` and `fingerprint` do. With the instance stopped:
+**Why.** Steps 5 and 6 change the restored database: turning off scheduled tasks, clearing
+endpoints, de-identifying. That has to happen before OpenMRS first starts, because once it's running
+it sends and serves whatever the database holds. But `pihx <name> start` starts everything,
+OpenMRS included, and pihx has no way to start only the database.
 
-```bash
-docker run -d --name <name>-prep -v <name>_db-data:/var/lib/mysql \
-    <OPENMRS_DB_IMAGE_NAME>:<OPENMRS_DB_IMAGE_TAG> --skip-networking \
-    --character-set-server=utf8 --collation-server=utf8_general_ci
-docker logs -f <name>-prep          # until "ready for connections"; Ctrl-C
-read -rsp 'Root password: ' MYSQL_PWD; echo; export MYSQL_PWD
-docker exec -it -e MYSQL_PWD <name>-prep \
-    mysql -uroot --default-character-set=utf8 openmrs
-```
+**How.** After `initialize`, the restored database is just files in the `<name>_db-data` volume.
+You can run a temporary MySQL server of your own on that volume, with no OpenMRS, make the
+changes, and shut it down again. The changes stay in the volume, and the instance's own database
+picks them up when the instance starts. (`summary` reads a stopped instance the same way.)
 
-Use the character set the instance's `openmrs-db.env` sets. `--skip-networking` keeps the server off
-every network: only `docker exec` reaches it. To run a script:
-`docker exec -i -e MYSQL_PWD <name>-prep mysql -uroot --default-character-set=utf8 openmrs < script.sql`.
-The root password is the target's (`OPENMRS_DB_ROOT_PASSWORD`): `initialize` set it. When done,
-stop it cleanly, so InnoDB shuts down properly, and remove it:
+1. **Make sure the instance is stopped** (`pihx <name> stop`). Two MySQL servers using the same
+   files at once corrupt them.
+2. **Start the temporary server.** Use the same image as the instance (`OPENMRS_DB_IMAGE_NAME` and
+   `OPENMRS_DB_IMAGE_TAG` in `openmrs-db.env`), and the same character set if it sets a different
+   one. `--skip-networking` means nothing can connect to it over the network; you reach it only
+   through `docker exec`:
 
-```bash
-docker stop -t 300 <name>-prep && docker rm <name>-prep
-```
+   ```bash
+   docker run -d --name <name>-prep -v <name>_db-data:/var/lib/mysql \
+       <OPENMRS_DB_IMAGE_NAME>:<OPENMRS_DB_IMAGE_TAG> --skip-networking \
+       --character-set-server=utf8 --collation-server=utf8_general_ci
+   ```
 
-Never start the instance while this container runs: two servers on one data directory corrupt it.
+3. **Wait until it's ready.** Follow its log until it says `ready for connections`, then Ctrl-C (that
+   stops following the log, not the server). A large database can take a few minutes:
+
+   ```bash
+   docker logs -f <name>-prep
+   ```
+
+4. **Connect.** The root password is the target instance's own (`OPENMRS_DB_ROOT_PASSWORD` in its
+   `openmrs-db.env`): `initialize` set it. Reading it with `read -s` keeps it off the screen and out
+   of the shell history:
+
+   ```bash
+   read -rsp 'Root password: ' MYSQL_PWD; echo
+   export MYSQL_PWD
+   docker exec -it -e MYSQL_PWD <name>-prep mysql -uroot --default-character-set=utf8 openmrs
+   ```
+
+   That opens a `mysql>` prompt on the restored `openmrs` database, where you run the queries in
+   steps 5 and 6. To run a whole script file instead:
+
+   ```bash
+   docker exec -i -e MYSQL_PWD <name>-prep mysql -uroot --default-character-set=utf8 openmrs < script.sql
+   ```
+
+5. **Stop and remove the temporary server** when you're done. Give it time to shut down cleanly
+   (`-t 300`: up to five minutes), so everything is written to the volume:
+
+   ```bash
+   docker stop -t 300 <name>-prep
+   docker rm <name>-prep
+   unset MYSQL_PWD
+   ```
+
+Only then start the instance (step 7).
 
 ## 5. Outbound communication
 
@@ -325,7 +357,7 @@ schema. What it changes, and what it doesn't:
 
 | It changes | It doesn't change |
 |---|---|
-| free-text obs (`value_text`), except values pointing at metadata. Until TASKS-607 its condition skipped every obs with no comment, most of them, so databases de-identified before then still have that text | birthdates, gender, death dates |
+| free-text obs (`value_text`), except values pointing at metadata | birthdates, gender, death dates |
 | patient identifiers (new ones, with a valid check digit) | usernames, system ids, providers' own names and identifiers |
 | every person's names, staff included (given and family; middle and second family names removed) | other person attributes than the two it names |
 | every person's addresses (address1, address2, county/district, coordinates) | other address fields (city, cell, ...) |
