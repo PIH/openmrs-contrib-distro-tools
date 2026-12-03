@@ -100,6 +100,44 @@ pihx <name> openmrs-db reset-accounts
 It stops the instance, sets the MySQL accounts to the passwords in the instance's files (with
 `reset-mysql-accounts`), and starts it again. Until it runs, the database reports unhealthy: its healthcheck already uses the new password.
 
+## Running SQL on the stopped database
+
+`pihx <name> start` starts the whole instance, OpenMRS included. To change the database before
+OpenMRS starts (e.g. a restored copy of another instance, whose scheduled tasks and integrations
+must be turned off first: [Copying an instance](../../docs/copying-an-instance.md)), use `sql` on the
+stopped instance:
+
+```bash
+pihx <name> openmrs-db sql                                    # a mysql> prompt
+pihx <name> openmrs-db sql -e 'SELECT COUNT(*) FROM users'    # a statement, or several
+pihx <name> openmrs-db sql < script.sql                       # a script
+```
+
+It starts `openmrs-db` alone (its own image, server options and volume), runs `mysql` as root on the
+`openmrs` database, and stops it again, also after an error or Ctrl-C: the instance is left stopped.
+It holds the instance lock throughout. A script, or the statements given with `-e` (also
+`--execute=`), stops at the first error, with a non-zero status; the statements before it have been
+applied. Ctrl-C stops a script or statement part way: the statements that had finished stay applied,
+and the one running may finish too. SIGTERM and SIGHUP do the same, but at a terminal only once the
+SQL has finished: to stop pihx's container (below), give it a long `--time`. The client uses the
+`OPENMRS_DB_OPT_character_set_server` character set, so text arrives as written.
+
+If the SSH connection under a `mysql>` prompt drops, the prompt doesn't end: the database keeps
+running, published on its port, and the instance stays locked. Use `tmux` or `screen` for a prompt
+on a server. To recover, stop pihx's own container, giving it time to stop the database: find it in
+`docker ps --no-trunc --format '{{.ID}} {{.Image}} {{.Command}}' | grep pihx-runtime`, then
+`docker stop --time 600 <id>`.
+
+**Statements given with `-e` are on pihx's command line**, so the host's `ps` and your shell history
+show them. Put anything sensitive (a password, a person's details) in a file and pass it on standard
+input (`< script.sql`).
+
+It refuses while any container of the instance is running or restarting, `openmrs-db` included:
+OpenMRS wouldn't see changes made under it. To work on a running instance's database, use
+`pihx <name> compose exec openmrs-db ...`. If `openmrs-db` doesn't start, what `docker compose`
+said and the database's own log are kept in the instance directory as `openmrs-db-sql.log`, readable
+by its owner only (a database's errors can quote rows).
+
 ## Restoring and summarizing
 
 `initialize` restores the database from the entries `openmrs-db.sql[.gz|.7z|.zip]`,

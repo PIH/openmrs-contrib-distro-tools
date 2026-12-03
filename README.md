@@ -126,6 +126,7 @@ Run `pihx`, `openmrs-docker` or `openmrs-utils` with no arguments for every comm
 | [Services](docs/services.md) | The services, adding and removing them, and how to write one; each service's README has its variables |
 | [Initializing an instance](docs/restore.md) | Filling a new instance from a seed image, dumps, data directories or Percona backups, and checking the result |
 | [Backups](docs/backups.md) | The `backups` service: scheduled, encrypted backups uploaded off-site; running, listing and copying them; restoring one |
+| [Copying an instance to another environment](docs/copying-an-instance.md) | A runbook for restoring one instance's backup elsewhere (production into test, test into development): settings, outbound communication, de-identification |
 | [The openmrs-docker extension](openmrs/README.md) | `openmrs-docker`: what it adds to `pihx`, building and running a distro from source |
 | [Utilities](docs/utilities.md) | `openmrs-utils`: backups, restores and checks, and the images they run |
 | [CI workflows](docs/ci-workflows.md) | The reusable workflows: build and release, base image variants, seed images, smoke tests, scanning; and the helper images this repo publishes |
