@@ -226,9 +226,11 @@ line, so a before-and-after pair can be diffed. **No secrets and no row contents
 that have the service. `pihx <instance> <svc>` lists them with the first comment line after the
 shebang of each, so write one. A command holds the instance lock while it runs, so no other command
 changes the instance meanwhile, unless one of its first ten lines is `# pihx: no-lock`, which a
-command that only reads should carry. Its exit status is `pihx`'s. Ctrl-C (and SIGTERM, SIGHUP) is
-passed on to the command, and `pihx` waits for it to exit, still holding the lock, so a command
-that starts something can stop it again in an `EXIT` trap.
+command that only reads should carry. Its exit status is `pihx`'s. Ctrl-C (and SIGTERM, SIGHUP)
+reaches the command and whatever it's running, and `pihx` waits for it to exit, still holding the
+lock, so a command that starts something can stop it again in an `EXIT` trap. At a terminal the
+terminal sends Ctrl-C to them all; without one (stdin redirected, `ssh` without `-t`, cron) the
+command runs in a process group of its own, and `pihx` sends the signal to that group.
 
 ### What a script's environment holds
 

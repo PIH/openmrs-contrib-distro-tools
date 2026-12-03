@@ -11,8 +11,10 @@ the compose files resolve against it).
 
 The environment holds the instance's secrets: scripts must not print it (no `env`, `set -x`)."""
 
+import os
 import signal
 import subprocess
+import sys
 
 from pihx import compose as compose_module
 from pihx.commands import CliError
@@ -56,16 +58,44 @@ FORWARDED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 def _run_forwarding_signals(argv, env):
     """Runs <argv>, passing FORWARDED_SIGNALS on to it until it exits, and returns its
-    CompletedProcess. At a terminal, Ctrl-C reaches the script too (it's in pihx's process group), so
-    it may get SIGINT twice; a shell script's EXIT trap runs once either way."""
-    process = subprocess.Popen(argv, env=env)
+    CompletedProcess.
+
+    Without a terminal (stdin redirected, ssh without -t, cron), Ctrl-C reaches only pihx, and a
+    signal sent to the script alone would wait: bash acts on SIGINT only once the program it's
+    running has finished, and only if that program died of it too. So the script runs in a process
+    group of its own, and the signal goes to the whole group: the script and whatever it's running.
+    At a terminal, the script stays in pihx's group, the terminal's foreground group (a password
+    prompt or `docker exec -it` needs that), and Ctrl-C already reaches all of it; the signal is
+    passed to the script as well, for SIGTERM and SIGHUP, which the terminal doesn't send. A shell
+    script's EXIT trap runs once either way.
+
+    The handlers are in place before the script starts, so a signal can't arrive in between and end
+    pihx (releasing the lock) with the script still running; one that comes before the script exists
+    is passed on as soon as it does."""
+    own_group = not sys.stdin.isatty()
+    started = []   # the process, once it exists
+    pending = []   # signals that came before it did
+
+    def send(process, signum):
+        if process.poll() is not None:
+            return
+        if own_group:
+            os.killpg(process.pid, signum)
+        else:
+            process.send_signal(signum)
 
     def forward(signum, _frame):
-        if process.poll() is None:
-            process.send_signal(signum)
+        if started:
+            send(started[0], signum)
+        else:
+            pending.append(signum)
 
     previous = {signum: signal.signal(signum, forward) for signum in FORWARDED_SIGNALS}
     try:
+        process = subprocess.Popen(argv, env=env, process_group=0 if own_group else None)
+        started.append(process)
+        for signum in pending:
+            send(process, signum)
         returncode = process.wait()
     finally:
         for signum, handler in previous.items():

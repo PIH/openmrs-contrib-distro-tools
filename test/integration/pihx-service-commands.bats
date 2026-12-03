@@ -343,6 +343,51 @@ in_volume() { # <volume> <sh command>
     assert_line 1
 }
 
+@test "openmrs-db sql: Ctrl-C while the database is starting ends it there, runs no SQL, and leaves nothing running" {
+    "$BIN/pihx" "$NAME" create --services=openmrs-db >/dev/null
+    write_tiny_dump run/openmrs-db.sql
+    run timeout 300 "$BIN/pihx" "$NAME" initialize --from "$BATS_TEST_TMPDIR/run"
+    assert_success
+    # a database that never turns healthy, so sql waits for it (as for a long crash recovery)
+    printf 'services:\n  openmrs-db:\n    healthcheck: {test: ["CMD", "false"], interval: 1s}\n' \
+        > "$DIR/openmrs-db.override.yaml"
+    "$BIN/pihx" "$NAME" openmrs-db sql -e 'UPDATE marker SET id = 9' > out.txt 2>&1 &
+    local pid=$! tries=0
+    until [ "$(docker inspect -f '{{.State.Running}}' "$NAME-openmrs-db" 2>/dev/null)" = true ]; do
+        tries=$((tries + 1)); [ "$tries" -lt 300 ] || fail "openmrs-db never started"
+        sleep 0.5
+    done
+    sleep 2
+    SECONDS=0
+    kill -INT "$pid"
+    local status=0
+    wait "$pid" || status=$?
+    assert [ "$status" -ne 0 ]
+    assert [ "$SECONDS" -lt 120 ]
+    run cat out.txt
+    assert_output --partial "Stopping openmrs-db"
+    assert_equal "$(docker ps -aq --filter "label=com.docker.compose.project=$NAME")" ""
+    rm "$DIR/openmrs-db.override.yaml"
+    run "$BIN/pihx" "$NAME" openmrs-db sql -e 'SELECT id FROM marker'
+    assert_success
+    assert_line 1
+}
+
+@test "openmrs-db sql works on a MariaDB image, which has only the mariadb client" {
+    OPENMRS_DB_IMAGE_NAME=mariadb OPENMRS_DB_IMAGE_TAG=11.4 \
+        "$BIN/pihx" "$NAME" create --services=openmrs-db >/dev/null
+    write_tiny_dump run/openmrs-db.sql
+    run timeout 300 "$BIN/pihx" "$NAME" initialize --from "$BATS_TEST_TMPDIR/run"
+    assert_success
+    run "$BIN/pihx" "$NAME" openmrs-db sql <<< $'UPDATE marker SET id = 2;\nSELEC oops;\nUPDATE marker SET id = 3;'
+    assert_failure
+    assert_output --partial "error: the SQL failed"
+    run "$BIN/pihx" "$NAME" openmrs-db sql -e 'SELECT id FROM marker'
+    assert_success
+    assert_line 2
+    assert_equal "$(docker ps -aq --filter "label=com.docker.compose.project=$NAME")" ""
+}
+
 @test "openmrs-db sql keeps the database's log when it doesn't start, and still leaves nothing running" {
     "$BIN/pihx" "$NAME" create --services=openmrs-db >/dev/null
     write_tiny_dump run/openmrs-db.sql

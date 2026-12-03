@@ -1,6 +1,7 @@
 import os
 import signal
 import stat
+from unittest import mock
 
 from pihx import instance, lock, services
 from pihx.commands import service_cmds, wait
@@ -124,25 +125,41 @@ class CommandsTest(ServiceCommandTest):
         self.assertEqual(status, 2)
         self.assertIn("unknown command 'nosuch'", err)
 
-    def test_ctrl_c_reaches_the_command_and_pihx_waits_for_its_clean_up_holding_the_lock(self):
-        # As without a terminal, where Ctrl-C reaches only pihx: the command signals its parent (this
-        # process, running pihx), which must pass it on and wait, not kill the command.
+    def interrupted_command(self, signum):
+        """Runs a command that, while running a program in the foreground (as `sql` waits for the
+        database), has pihx sent <signum>, as Ctrl-C without a terminal reaches only pihx. Returns
+        pihx's status and what the command's slow EXIT trap wrote: the lock it saw, once its clean-up
+        was done."""
         out = self.root / "out"
         path = self.app / "commands" / "hello"
+        # $PPID is pihx's process (this test's) in the subshell too.
         write(path, "#!/bin/bash\n"
-                    f'trap \'cat "$PIHX_INSTANCE_DIR/.lock" > {out}\' EXIT\n'
-                    "sleep 30 &\n"
-                    'kill -INT "$PPID"\n'
-                    'wait "$!"\n'
-                    "echo not-interrupted >> " + str(out) + "\n")
+                    f'trap \'sleep 1; cat "$PIHX_INSTANCE_DIR/.lock" > {out}\' EXIT\n'
+                    f'( sleep 1; kill -{signum.name[3:]} "$PPID" ) &\n'
+                    "sleep 30\n"
+                    f"echo not-interrupted >> {out}\n")
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
-        before = signal.getsignal(signal.SIGINT)
-        status, _, err = run(["kz", "app", "hello"])
-        self.assertEqual(status, 130, err)
-        self.assertIn("pihx kz app hello", out.read_text())
-        self.assertNotIn("not-interrupted", out.read_text())
-        self.assertIs(signal.getsignal(signal.SIGINT), before)
+        before = signal.getsignal(signum)
+        no_terminal = mock.Mock()
+        no_terminal.isatty.return_value = False
+        with mock.patch("pihx.script.sys.stdin", no_terminal):
+            status, _, err = run(["kz", "app", "hello"])
+        self.assertIs(signal.getsignal(signum), before)
         self.assertIsNone(lock.holder(self.inst()))
+        return status, out.read_text(), err
+
+    def test_without_a_terminal_ctrl_c_ends_the_program_the_command_is_running_and_waits_for_its_clean_up(self):
+        status, out, err = self.interrupted_command(signal.SIGINT)
+        self.assertEqual(status, 130, err)
+        # the trap ran (after its own sleep) while pihx still held the lock, and the script stopped
+        self.assertIn("pihx kz app hello", out)
+        self.assertNotIn("not-interrupted", out)
+
+    def test_sigterm_is_passed_on_the_same_way(self):
+        status, out, err = self.interrupted_command(signal.SIGTERM)
+        self.assertEqual(status, 143, err)
+        self.assertIn("pihx kz app hello", out)
+        self.assertNotIn("not-interrupted", out)
 
     def test_a_script_that_cant_start_is_an_error_naming_it(self):
         write(self.app / "commands" / "hello", "no shebang, not executable\n")

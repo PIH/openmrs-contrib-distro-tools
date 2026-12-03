@@ -52,12 +52,19 @@ if [ -n "$active" ]; then
     die "the instance is running ($(echo "$active" | tr '\n' ' ' | sed 's/ $//')): stop it first (pihx $PIHX_INSTANCE stop). To work on its running database instead: pihx $PIHX_INSTANCE compose exec openmrs-db ..."
 fi
 
-# Whatever happens from here, openmrs-db is stopped and removed again. A long timeout: InnoDB
-# writes everything out on a clean shutdown, and a large database can take a while.
+# Whatever happens from here, the instance is brought down again (as pihx stop does: openmrs-db's
+# container and the network it started on), with a long timeout: InnoDB writes everything out on a
+# clean shutdown, and a large database can take a while. If anything of the instance is still there
+# after that (e.g. a second Ctrl-C at a terminal interrupted the stop), it says so and fails.
 stop_db() {
+    local status=$?
     echo "Stopping openmrs-db" >&2
-    compose stop --timeout 300 openmrs-db >/dev/null 2>&1 || true
-    compose rm -f openmrs-db >/dev/null 2>&1 || true
+    compose --profile '*' down --remove-orphans --timeout 300 >/dev/null 2>&1 || true
+    if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")" ]; then
+        echo "error: $db wasn't stopped: run pihx $PIHX_INSTANCE stop before anything else" >&2
+        [ "$status" -ne 0 ] || status=1
+    fi
+    exit "$status"
 }
 trap stop_db EXIT
 
@@ -91,29 +98,18 @@ if [ -z "$statements" ] && [ -t 0 ]; then
     exit "$status"
 fi
 
-# Statements or a script, in batch mode, which stops at the first error with a non-zero status. The
-# client runs in the background so that Ctrl-C (which pihx passes on to this script) can end it:
-# bash acts on a signal only once its foreground command has finished, which for a long script would
-# be the end of it. The background client's standard input is given explicitly (bash would otherwise
-# give it /dev/null), and the client is exec'd, so the signal reaches docker exec itself.
-run_client() {
-    exec docker exec -i -e MYSQL_PWD "$db" sh -c "$client" sh "${client_args[@]}"
-}
-if [ -n "$statements" ]; then
-    printf '%s\n' "$statements" | run_client &
-else
-    run_client <&0 &
-fi
-pid=$!
+# Statements or a script, in batch mode, which stops at the first error with a non-zero status.
+# Ctrl-C ends the docker exec client (it reaches it from the terminal, or from pihx, which passes it
+# to this script's whole process group). That doesn't reach mysql in the container: it stops when the
+# database does, in stop_db, so a statement the client had already sent may still finish.
 interrupted=false
-trap 'interrupted=true; kill -INT "$pid" 2>/dev/null || true' INT TERM HUP
-# wait returns early when a trapped signal arrives: wait again until the client has gone.
+trap 'interrupted=true' INT
 status=0
-wait "$pid" || status=$?
-while kill -0 "$pid" 2>/dev/null; do
-    status=0
-    wait "$pid" || status=$?
-done
+if [ -n "$statements" ]; then
+    printf '%s\n' "$statements" | docker exec -i -e MYSQL_PWD "$db" sh -c "$client" sh "${client_args[@]}" || status=$?
+else
+    docker exec -i -e MYSQL_PWD "$db" sh -c "$client" sh "${client_args[@]}" || status=$?
+fi
 if $interrupted; then
     echo "error: interrupted; the statements that had finished were applied" >&2
     exit 130

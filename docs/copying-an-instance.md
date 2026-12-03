@@ -57,9 +57,12 @@ not be seen, has to be dealt with while the database is stopped.
   --exclude-distribution-artifacts`).
 
 Runs are encrypted with the source's archive password; `initialize` takes it as `ARCHIVE_PASSWORD`.
-Keep the files encrypted wherever they travel, and on the target host make each entry readable by
-the user that runs the instance (`chmod o+r` on the file; the directory can stay private). On a
-Puppet host that's the instance's own user.
+Keep the files encrypted wherever they travel. On the target host, the restore containers read each
+entry as their own user (`dhis2-db`'s Postgres, for one), not as its owner, so make it readable by
+others (`chmod o+r` on the file); the directory holding it can stay private
+([The directory](restore.md#the-directory)). On a Puppet host, put the directory where the
+instance's user can reach it and give it to that user (`chown -R <instance>:`), since pihx runs as
+that user.
 
 ## 2. Match the target to the source
 
@@ -180,7 +183,9 @@ pihx <name> summary --output=after.txt
 What `initialize` does, and doesn't, for a copy ([Initializing an instance](restore.md)):
 
 - After a physical restore, `root` and `OPENMRS_DB_USER` get the target's passwords; the source's
-  other MySQL accounts stay, and are listed: remove the ones the target doesn't need.
+  other MySQL accounts stay, with the source's passwords, and are listed. Remove the ones the target
+  doesn't need before anything starts the database (`openmrs-db sql` included: it publishes the
+  database port while it runs), e.g. `pihx <name> openmrs-db sql -e "DROP USER 'petl'@'%'"`.
 - A restored `openmrs-runtime.properties` is set aside as `openmrs-runtime.properties.restored`, so
   the target's own settings apply. Nothing else in it carries over unless you set it. It holds the
   source's secrets: delete it once you've taken what you need.
@@ -208,7 +213,12 @@ Each run starts the database alone, runs the SQL as root on the `openmrs` databa
 database again, leaving the instance stopped. A script stops at its first error, with a non-zero
 status. The queries in steps 5 and 6 can be run any of these ways, but statements given with `-e`
 show in the host's `ps` and your shell history: anything holding a person's details or a secret
-goes in a script file.
+goes in a script file. A statement that fails is printed with the error (whole by MariaDB's client,
+from the failing point on by MySQL's), so even from a file, a failing statement can show what it
+holds.
+
+While it runs, the database is published on its usual port (`OPENMRS_DB_PORT`), as when the
+instance runs: see [First start](#7-first-start) for keeping it to the host.
 
 ## 5. Outbound communication
 
@@ -224,11 +234,28 @@ There's no single switch that turns all of this off. What there is:
 
 The one broad measure is to stop the copy's containers from opening connections to anything outside
 the instance, at the host's firewall. Docker's `DOCKER-USER` chain sees the containers' traffic (host
-firewalls such as ufw don't). For the instance's network:
+firewalls such as ufw don't).
+
+The instance's network, `<name>_default`, exists only while something of the instance runs (`pihx
+stop` and `openmrs-db sql` remove it), and Docker gives it a new subnet each time it's created. So
+fix its subnet first, in an override file, choosing one that nothing else on the host uses
+(`docker network inspect $(docker network ls -q) -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'`
+lists those in use). A top-level `networks:` in any of the instance's `<svc>.override.yaml` files
+applies to the whole instance:
+
+```yaml
+# e.g. in openmrs.override.yaml
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.31.207.0/24
+```
+
+Then, before the first start:
 
 ```bash
-docker network inspect <name>_default -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
-sudo iptables -I DOCKER-USER -s <subnet> ! -d <subnet> \
+sudo iptables -I DOCKER-USER -s 172.31.207.0/24 ! -d 172.31.207.0/24 \
     -m conntrack --ctstate NEW -j REJECT
 ```
 
@@ -236,8 +263,8 @@ This rejects every new connection from the instance's containers to anything out
 network, and still lets replies to requests coming in (the published ports, the proxy) out. It's
 **untested here**, and has limits:
 
-- It's lost on a reboot or a firewall reload, and the subnet can change when the network is
-  recreated. Making it permanent belongs to the host's configuration (Puppet, for a Puppet host).
+- It's lost on a reboot or a firewall reload. Making it permanent belongs to the host's
+  configuration (Puppet, for a Puppet host).
 - It blocks what the copy legitimately needs from outside too: an OCL import, a licence check
   (biometrics), anything the image downloads at startup. Allow those by adding `ACCEPT` rules for
   their addresses before it.
@@ -265,7 +292,13 @@ look, not a complete list:
   ```
 
   Stop those that send anything (`UPDATE scheduler_task_config SET start_on_startup = 0, started =
-  0 WHERE ...`): exports and pushes, message senders, reminders, sync.
+  0 WHERE ...`): exports and pushes, message senders, reminders, sync. That's enough for OpenMRS
+  2.x's scheduler. openmrs-core 3.x (unreleased so far) schedules tasks with JobRunr, which keeps
+  its own jobs in the database, so the copy has the source's. At startup it runs each
+  `start_on_startup` task once, and schedules every task that has a repeat interval or a start time
+  and no JobRunr job yet, whatever `started` says (`JobRunrSchedulerService.onStartup`). There, also
+  clear those tasks' `repeat_interval` and `start_time`, and check JobRunr's tables for jobs already
+  scheduled.
 - **Global properties that point outward**: addresses, hosts, credentials, recipients, and the
   switches that turn sending on:
 
@@ -336,7 +369,7 @@ schema. What it changes, and what it doesn't:
 | free-text obs (`value_text`), except values pointing at metadata | birthdates, gender, death dates |
 | patient identifiers (new ones, made from each identifier's row id, with a check digit; it pads them to 6 characters, so from about 24 million identifier rows they'd be cut short and could repeat) | usernames, system ids, providers' own names and identifiers |
 | every person's names, staff included (given and family; middle and second family names removed) | other person attributes than the two it names |
-| every person's addresses (address1, address2, county/district, coordinates) | other address fields (city, cell, ...) |
+| every person's addresses: address1, county/district, coordinates, and address2 where address1 is set (an address2 with no address1 is kept) | other address fields (city, cell, ...) |
 | two person attributes, by name (mother's name, phone number) | free text outside `obs`: orders' instructions, notes, allergy comments, visit and encounter attributes |
 | contact obs (name, phone, address), by concept UUID | `obs.comments`, complex obs files (`value_complex` names files in the data directory) |
 | `idgen_remote_source` (addresses and credentials) | audit and history tables, HL7 and other message queues (they hold whole messages), saved reports and cohorts, modules' own tables, other databases in the dump |
@@ -401,12 +434,15 @@ identifying values to check them, and don't paste them anywhere.
 
 ## 7. First start
 
-1. **Keep it unreachable** until the checks are done, if it should be: publish its HTTP port on the
-   host's loopback only: `OPENMRS_HTTP_PORT=127.0.0.1:<port>` in `openmrs.env`. On a Puppet host,
-   edit the file while the instance is held; the first apply after the hold writes the declared
-   `http_port` back. Reach it with an SSH tunnel (`ssh -L <port>:127.0.0.1:<port> <host>`). A
+1. **Keep it unreachable** until the checks are done, if it should be: publish its ports on the
+   host's loopback only, from before anything starts it (an `openmrs-db sql` run publishes the
+   database port too). Each published port takes an address:
+   `OPENMRS_HTTP_PORT=127.0.0.1:<port>` in `openmrs.env`, `OPENMRS_DB_PORT=127.0.0.1:<port>` in
+   `openmrs-db.env`, and the same for other services' ports (OpenHIM's, SQL Server's). On a Puppet
+   host, edit the files while the instance is held; the first apply after the hold writes the
+   declared ports back. Reach it with an SSH tunnel (`ssh -L <port>:127.0.0.1:<port> <host>`). A
    reverse proxy on the same host that forwards to that port still reaches it: check the host has
-   none for this port.
+   none for these ports.
 2. `pihx <name> start` and `pihx <name> wait`. OpenMRS runs the image's Liquibase changes,
    Initializer and the search index rebuild: a large copy takes a while.
 3. Check the logs for connection attempts to systems it shouldn't reach (with the firewall rule,
