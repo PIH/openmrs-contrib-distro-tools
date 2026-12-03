@@ -54,10 +54,12 @@ fi
 
 # Whatever happens from here, the instance is brought down again (as pihx stop does: openmrs-db's
 # container and the network it started on), with a long timeout: InnoDB writes everything out on a
-# clean shutdown, and a large database can take a while. If anything of the instance is still there
-# after that (e.g. a second Ctrl-C at a terminal interrupted the stop), it says so and fails.
+# clean shutdown, and a large database can take a while. Further Ctrl-Cs (and SIGTERM, SIGHUP) don't
+# stop the script part way through this; one can still interrupt docker compose itself, and if
+# anything of the instance is still there after that, it says so and fails.
 stop_db() {
     local status=$?
+    trap '' INT TERM HUP
     echo "Stopping openmrs-db" >&2
     compose --profile '*' down --remove-orphans --timeout 300 >/dev/null 2>&1 || true
     if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")" ]; then
@@ -68,17 +70,25 @@ stop_db() {
 }
 trap stop_db EXIT
 
-# The database's log, for when it doesn't start: the container goes when this exits, and its log with
-# it. Kept in the instance directory, readable by its owner only (a database's errors can quote rows),
-# and not printed.
-fail_with_log() { # <message>
+# For when the database doesn't start: what docker compose said (e.g. that the port is taken) and the
+# database's own log, which goes with its container when this exits. Kept in the instance directory,
+# readable by its owner only (a database's errors can quote rows), and not printed.
+fail_with_log() { # <message> [docker compose's output]
     local log="$PIHX_INSTANCE_DIR/openmrs-db-sql.log"
-    (umask 077; docker logs "$db" > "$log" 2>&1) || true
+    (
+        umask 077
+        {
+            echo "--- docker compose up ---"
+            printf '%s\n' "${2:-}"
+            echo "--- openmrs-db's log ---"
+            docker logs "$db" 2>&1
+        } > "$log"
+    ) || true
     die "$1 (its log is in $log)"
 }
 
 echo "Starting openmrs-db alone" >&2
-compose up -d --no-deps openmrs-db >/dev/null 2>&1 || fail_with_log "couldn't start openmrs-db"
+up_output=$(compose up -d --no-deps openmrs-db 2>&1) || fail_with_log "couldn't start openmrs-db" "$up_output"
 # A large data directory can spend a long time in crash recovery first.
 "$PIHX_TOOLS/utils/wait-for-healthy.sh" --container="$db" --timeout=3600 >/dev/null ||
     fail_with_log "$db didn't become healthy"

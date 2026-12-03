@@ -1,9 +1,11 @@
 import os
 import signal
 import stat
+import subprocess
 from unittest import mock
 
 from pihx import instance, lock, services
+from pihx import script as pihx_script
 from pihx.commands import service_cmds, wait
 from pihx.tests.fixtures import two_service_instance, write
 from pihx.tests.test_instance_cmds import CommandTest, run
@@ -125,28 +127,40 @@ class CommandsTest(ServiceCommandTest):
         self.assertEqual(status, 2)
         self.assertIn("unknown command 'nosuch'", err)
 
-    def interrupted_command(self, signum):
+    def interrupted_command(self, signum, terminal=False, before_start=False):
         """Runs a command that, while running a program in the foreground (as `sql` waits for the
-        database), has pihx sent <signum>, as Ctrl-C without a terminal reaches only pihx. Returns
-        pihx's status and what the command's slow EXIT trap wrote: the lock it saw, once its clean-up
-        was done."""
+        database), has pihx sent <signum>: from the script, a second in, or, <before_start>, just
+        before the script starts. Without <terminal>, as Ctrl-C without a terminal reaches only
+        pihx. Returns pihx's status and what the command's slow EXIT trap wrote: the lock it saw,
+        once its clean-up was done."""
         out = self.root / "out"
         path = self.app / "commands" / "hello"
-        # $PPID is pihx's process (this test's) in the subshell too.
+        # $PPID is pihx's process (this test's) in the subshell too. stderr is dropped, for bash's
+        # "Terminated".
+        kill = "" if before_start else f'( sleep 1; kill -{signum.name[3:]} "$PPID" ) &\n'
         write(path, "#!/bin/bash\n"
+                    "exec 2>/dev/null\n"
                     f'trap \'sleep 1; cat "$PIHX_INSTANCE_DIR/.lock" > {out}\' EXIT\n'
-                    f'( sleep 1; kill -{signum.name[3:]} "$PPID" ) &\n'
-                    "sleep 30\n"
+                    f"{kill}"
+                    "sleep 5\n"
                     f"echo not-interrupted >> {out}\n")
         path.chmod(path.stat().st_mode | stat.S_IXUSR)
         before = signal.getsignal(signum)
-        no_terminal = mock.Mock()
-        no_terminal.isatty.return_value = False
-        with mock.patch("pihx.script.sys.stdin", no_terminal):
+        stdin = mock.Mock()
+        stdin.isatty.return_value = terminal
+        real_popen = subprocess.Popen
+
+        def popen_after_a_signal(*args, **kwargs):
+            os.kill(os.getpid(), signum)
+            return real_popen(*args, **kwargs)
+
+        with mock.patch("pihx.script.sys.stdin", stdin), \
+                mock.patch("pihx.script.subprocess.Popen",
+                           popen_after_a_signal if before_start else real_popen):
             status, _, err = run(["kz", "app", "hello"])
         self.assertIs(signal.getsignal(signum), before)
         self.assertIsNone(lock.holder(self.inst()))
-        return status, out.read_text(), err
+        return status, out.read_text() if out.exists() else "", err
 
     def test_without_a_terminal_ctrl_c_ends_the_program_the_command_is_running_and_waits_for_its_clean_up(self):
         status, out, err = self.interrupted_command(signal.SIGINT)
@@ -160,6 +174,24 @@ class CommandsTest(ServiceCommandTest):
         self.assertEqual(status, 143, err)
         self.assertIn("pihx kz app hello", out)
         self.assertNotIn("not-interrupted", out)
+
+    def test_at_a_terminal_sigterm_reaches_the_script_and_pihx_waits_for_its_clean_up(self):
+        status, out, err = self.interrupted_command(signal.SIGTERM, terminal=True)
+        self.assertEqual(status, 143, err)
+        self.assertIn("pihx kz app hello", out)
+        self.assertNotIn("not-interrupted", out)
+
+    def test_a_signal_that_comes_before_the_script_exists_is_passed_on_once_it_does(self):
+        status, out, err = self.interrupted_command(signal.SIGTERM, before_start=True)
+        self.assertEqual(status, 143, err)
+        # (it reaches the script before its trap is set, so there is no clean-up to see)
+        self.assertNotIn("not-interrupted", out)
+
+    def test_forwarding_signals_takes_no_subprocess_options(self):
+        script(self.app / "commands" / "hello", "exit 0\n")
+        with self.assertRaises(TypeError):
+            pihx_script.run(self.inst(), self.app / "commands" / "hello", forward_signals=True,
+                            capture_output=True)
 
     def test_a_script_that_cant_start_is_an_error_naming_it(self):
         write(self.app / "commands" / "hello", "no shebang, not executable\n")

@@ -313,12 +313,12 @@ in_volume() { # <volume> <sh command>
     assert_output --partial "the instance is running ($NAME-openmrs)"
 }
 
-@test "openmrs-db sql: Ctrl-C part way through stops the SQL and the database, and releases the lock" {
+@test "openmrs-db sql: Ctrl-C part way through stops the SQL and the database, keeps what had finished, and releases the lock" {
     "$BIN/pihx" "$NAME" create --services=openmrs-db >/dev/null
     write_tiny_dump run/openmrs-db.sql
     run timeout 300 "$BIN/pihx" "$NAME" initialize --from "$BATS_TEST_TMPDIR/run"
     assert_success
-    "$BIN/pihx" "$NAME" openmrs-db sql -e 'SELECT SLEEP(300)' > out.txt 2>&1 &
+    "$BIN/pihx" "$NAME" openmrs-db sql -e 'UPDATE marker SET id = 8; SELECT SLEEP(300); UPDATE marker SET id = 9' > out.txt 2>&1 &
     local pid=$! tries=0
     # until the statement is running in the database
     until docker exec "$NAME-openmrs-db" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e "SHOW PROCESSLIST"' 2>/dev/null |
@@ -337,10 +337,10 @@ in_volume() { # <volume> <sh command>
     assert_output --partial "error: interrupted"
     assert_output --partial "Stopping openmrs-db"
     assert_equal "$(docker ps -aq --filter "label=com.docker.compose.project=$NAME")" ""
-    # the lock is free again
+    # the lock is free again, and only the statement before the interrupted one was applied
     run "$BIN/pihx" "$NAME" openmrs-db sql -e 'SELECT id FROM marker'
     assert_success
-    assert_line 1
+    assert_line 8
 }
 
 @test "openmrs-db sql: Ctrl-C while the database is starting ends it there, runs no SQL, and leaves nothing running" {
@@ -362,9 +362,10 @@ in_volume() { # <volume> <sh command>
     kill -INT "$pid"
     local status=0
     wait "$pid" || status=$?
-    assert [ "$status" -ne 0 ]
+    assert_equal "$status" 130
     assert [ "$SECONDS" -lt 120 ]
     run cat out.txt
+    refute_output --partial "didn't become healthy"
     assert_output --partial "Stopping openmrs-db"
     assert_equal "$(docker ps -aq --filter "label=com.docker.compose.project=$NAME")" ""
     rm "$DIR/openmrs-db.override.yaml"
@@ -399,6 +400,7 @@ in_volume() { # <volume> <sh command>
     assert_output --partial "didn't become healthy (its log is in $DIR/openmrs-db-sql.log)"
     assert_equal "$(stat -c %a "$DIR/openmrs-db-sql.log")" 600
     grep -q 'no.such.option' "$DIR/openmrs-db-sql.log"
+    grep -q -- '--- docker compose up ---' "$DIR/openmrs-db-sql.log"
     assert_equal "$(docker ps -aq --filter "label=com.docker.compose.project=$NAME")" ""
 }
 

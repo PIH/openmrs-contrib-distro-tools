@@ -44,6 +44,8 @@ def run(inst, path, args=(), extra_env=None, service=None, label=None, extra_fil
     waits for it to finish, instead of subprocess.run's default of killing it at once: a command
     that cleans up after itself (e.g. stops a database it started) gets to, while pihx still holds
     the instance lock."""
+    if forward_signals and kwargs:
+        raise TypeError(f"forward_signals takes no subprocess options: {sorted(kwargs)}")
     env = environment(inst, extra_env, service, extra_files)
     try:
         if not forward_signals:
@@ -64,9 +66,11 @@ def _run_forwarding_signals(argv, env):
     signal sent to the script alone would wait: bash acts on SIGINT only once the program it's
     running has finished, and only if that program died of it too. So the script runs in a process
     group of its own, and the signal goes to the whole group: the script and whatever it's running.
-    At a terminal, the script stays in pihx's group, the terminal's foreground group (a password
-    prompt or `docker exec -it` needs that), and Ctrl-C already reaches all of it; the signal is
-    passed to the script as well, for SIGTERM and SIGHUP, which the terminal doesn't send. A shell
+    At a terminal (stdin is one; the launcher gives pihx one only when its own stdin and stdout
+    both are), the script stays in pihx's group, the terminal's foreground group (a password
+    prompt or `docker exec -it` needs that), and Ctrl-C from the keyboard already reaches all of
+    it. The signal is passed to the script alone as well, which is what SIGTERM or SIGHUP sent to
+    pihx then reach: the script acts on them once the program it's running has finished. A shell
     script's EXIT trap runs once either way.
 
     The handlers are in place before the script starts, so a signal can't arrive in between and end

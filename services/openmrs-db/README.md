@@ -126,9 +126,9 @@ input (`< script.sql`).
 
 It refuses while any container of the instance is running or restarting, `openmrs-db` included:
 OpenMRS wouldn't see changes made under it. To work on a running instance's database, use
-`pihx <name> compose exec openmrs-db ...`. If `openmrs-db` doesn't start, its log is kept in the
-instance directory as `openmrs-db-sql.log`, readable by its owner only (a database's errors can quote
-rows).
+`pihx <name> compose exec openmrs-db ...`. If `openmrs-db` doesn't start, what `docker compose`
+said and the database's own log are kept in the instance directory as `openmrs-db-sql.log`, readable
+by its owner only (a database's errors can quote rows).
 
 ## Restoring and summarizing
 

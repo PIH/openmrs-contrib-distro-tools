@@ -90,7 +90,8 @@ What has to agree before restoring:
 ## 3. Prepare the target
 
 **A new instance**: `create` it with the settings from step 2 and ports free on that host
-([Creating an instance](instances.md#creating-an-instance)), then go to step 4. Don't start it.
+([Creating an instance](instances.md#creating-an-instance)), published as [below](#keeping-it-to-the-host),
+then go to step 4. Don't start it.
 
 **An existing instance**, whose data the copy replaces:
 
@@ -112,6 +113,28 @@ What has to agree before restoring:
    On a development machine, `pihx <name> destroy` and `create` do the same and archive the target
    first ([Archive and destroy](instances.md#archive-and-destroy)); `destroy` keeps
    `<name>_backups` unless given `--include-backups`. `destroy` refuses on a Puppet host.
+5. **Keep it to the host** ([below](#keeping-it-to-the-host)), before anything starts it again.
+
+### Keeping it to the host
+
+From the restore until the checks in step 7 are done, the copy holds the source's data, accounts
+and passwords, and its integrations aren't yet turned off. Every `openmrs-db sql` run in steps 4 to
+6 starts its database, published on `OPENMRS_DB_PORT` like the running instance, and the first start
+publishes the rest. Unless the copy may be reached from the network as it is, publish every port on
+the host's loopback only, now: each published port takes an address.
+
+```bash
+# openmrs-db.env
+OPENMRS_DB_PORT='127.0.0.1:<port>'
+# openmrs.env
+OPENMRS_HTTP_PORT='127.0.0.1:<port>'
+```
+
+The same for any other service's published ports (OpenHIM's, SQL Server's). For a new instance, set
+them at `create`. On a Puppet host, edit the files while the instance is held; the first apply after
+the hold writes the declared ports back. Reach the copy with an SSH tunnel (`ssh -L
+<port>:127.0.0.1:<port> <host>`). A reverse proxy on the same host that forwards to one of these
+ports still reaches it: check the host has none for them.
 
 ### What to restore
 
@@ -184,8 +207,8 @@ What `initialize` does, and doesn't, for a copy ([Initializing an instance](rest
 
 - After a physical restore, `root` and `OPENMRS_DB_USER` get the target's passwords; the source's
   other MySQL accounts stay, with the source's passwords, and are listed. Remove the ones the target
-  doesn't need before anything starts the database (`openmrs-db sql` included: it publishes the
-  database port while it runs), e.g. `pihx <name> openmrs-db sql -e "DROP USER 'petl'@'%'"`.
+  doesn't need, in the first `openmrs-db sql` run, with the ports already kept to the host ([Keeping
+  it to the host](#keeping-it-to-the-host)): e.g. `pihx <name> openmrs-db sql -e "DROP USER 'petl'@'%'"`.
 - A restored `openmrs-runtime.properties` is set aside as `openmrs-runtime.properties.restored`, so
   the target's own settings apply. Nothing else in it carries over unless you set it. It holds the
   source's secrets: delete it once you've taken what you need.
@@ -218,7 +241,7 @@ from the failing point on by MySQL's), so even from a file, a failing statement 
 holds.
 
 While it runs, the database is published on its usual port (`OPENMRS_DB_PORT`), as when the
-instance runs: see [First start](#7-first-start) for keeping it to the host.
+instance runs: publish it on the host only first ([Keeping it to the host](#keeping-it-to-the-host)).
 
 ## 5. Outbound communication
 
@@ -293,12 +316,23 @@ look, not a complete list:
 
   Stop those that send anything (`UPDATE scheduler_task_config SET start_on_startup = 0, started =
   0 WHERE ...`): exports and pushes, message senders, reminders, sync. That's enough for OpenMRS
-  2.x's scheduler. openmrs-core 3.x (unreleased so far) schedules tasks with JobRunr, which keeps
-  its own jobs in the database, so the copy has the source's. At startup it runs each
-  `start_on_startup` task once, and schedules every task that has a repeat interval or a start time
-  and no JobRunr job yet, whatever `started` says (`JobRunrSchedulerService.onStartup`). There, also
-  clear those tasks' `repeat_interval` and `start_time`, and check JobRunr's tables for jobs already
-  scheduled.
+  2.x's scheduler.
+
+  **openmrs-core 3.x (unreleased so far) is different: there, turning a task off this way doesn't
+  stop it.** It schedules tasks with JobRunr, which keeps its own jobs in the database, so the copy
+  has the source's. At startup it runs each `start_on_startup` task once, and schedules *every* task
+  that has no JobRunr job yet, whatever `started` says: on its repeat interval, at its start time,
+  or, with neither, at once (`JobRunrSchedulerService.onStartup` and `scheduleTask`). So on 3.x,
+  delete the tasks that send, with their properties, rather than turning them off:
+
+  ```sql
+  DELETE FROM scheduler_task_config_property WHERE task_config_id IN (<their ids>);
+  DELETE FROM scheduler_task_config WHERE task_config_id IN (<their ids>);
+  ```
+
+  and look in JobRunr's own tables (named `jobrunr_...` by default) for jobs the source had already
+  scheduled. A module that creates its task at startup creates it again: check the tasks after the
+  first start.
 - **Global properties that point outward**: addresses, hosts, credentials, recipients, and the
   switches that turn sending on:
 
@@ -434,15 +468,8 @@ identifying values to check them, and don't paste them anywhere.
 
 ## 7. First start
 
-1. **Keep it unreachable** until the checks are done, if it should be: publish its ports on the
-   host's loopback only, from before anything starts it (an `openmrs-db sql` run publishes the
-   database port too). Each published port takes an address:
-   `OPENMRS_HTTP_PORT=127.0.0.1:<port>` in `openmrs.env`, `OPENMRS_DB_PORT=127.0.0.1:<port>` in
-   `openmrs-db.env`, and the same for other services' ports (OpenHIM's, SQL Server's). On a Puppet
-   host, edit the files while the instance is held; the first apply after the hold writes the
-   declared ports back. Reach it with an SSH tunnel (`ssh -L <port>:127.0.0.1:<port> <host>`). A
-   reverse proxy on the same host that forwards to that port still reaches it: check the host has
-   none for these ports.
+1. **Still kept to the host** ([Keeping it to the host](#keeping-it-to-the-host)), if it should be, until
+   the checks below are done.
 2. `pihx <name> start` and `pihx <name> wait`. OpenMRS runs the image's Liquibase changes,
    Initializer and the search index rebuild: a large copy takes a while.
 3. Check the logs for connection attempts to systems it shouldn't reach (with the firewall rule,
