@@ -54,14 +54,17 @@ fi
 
 # Whatever happens from here, the instance is brought down again (as pihx stop does: openmrs-db's
 # container and the network it started on), with a long timeout: InnoDB writes everything out on a
-# clean shutdown, and a large database can take a while. Further Ctrl-Cs (and SIGTERM, SIGHUP) are
-# ignored from here, docker compose included, so they can't cut the stop short. If anything of the
-# instance is still there after it, it says so and fails.
+# clean shutdown, and a large database can take a while. Further Ctrl-Cs (and SIGTERM, SIGHUP) can't
+# cut the stop short: this script ignores them from here, and docker compose, which would turn them
+# back on, runs in a session of its own (setsid), out of reach of the terminal and of pihx, which
+# signal this script's process group. If anything of the instance is still there after it, it says so
+# and fails.
 stop_db() {
     local status=$?
     trap '' INT TERM HUP
     echo "Stopping openmrs-db" >&2
-    compose --profile '*' down --remove-orphans --timeout 300 >/dev/null 2>&1 || true
+    setsid docker compose --project-directory "$PIHX_INSTANCE_DIR" --profile '*' down --remove-orphans \
+        --timeout 300 >/dev/null 2>&1 || true
     if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")" ]; then
         echo "error: $db wasn't stopped: run pihx $PIHX_INSTANCE stop before anything else" >&2
         [ "$status" -ne 0 ] || status=1

@@ -329,6 +329,13 @@ in_volume() { # <volume> <sh command>
     SECONDS=0
     # Ctrl-C without a terminal: SIGINT to the launcher (docker run), which passes it into pihx's container
     kill -INT "$pid"
+    # and again while it stops the database, which mustn't cut the stop short
+    tries=0
+    until grep -q "Stopping openmrs-db" out.txt; do
+        tries=$((tries + 1)); [ "$tries" -lt 600 ] || fail "it never started stopping"
+        sleep 0.1
+    done
+    kill -INT "$pid" 2>/dev/null || true
     local status=0
     wait "$pid" || status=$?
     assert_equal "$status" 130

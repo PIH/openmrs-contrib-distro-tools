@@ -326,7 +326,8 @@ let out later, but one held back only by a firewall rule starts sending as soon 
 
 Before the first start ([Working on the stopped database](#working-on-the-stopped-database)). Which
 of these exist depends on the distribution, its version and its modules, so treat this as where to
-look, not a complete list:
+look, not a complete list. The other databases in the dump (`OPENMRS_DB_BACKUP_EXTRA_DATABASES`)
+need the same look:
 
 - **Scheduled tasks.** What runs on its own once OpenMRS starts. On openmrs-core 2.0 to 2.8, the
   tasks set to start:
@@ -343,8 +344,10 @@ look, not a complete list:
   Stop those that send anything: exports and pushes, message senders, reminders, sync. How depends
   on the core version's scheduler.
 
-  **openmrs-core 2.0 to 2.8** (a timer scheduler, which reads only these rows): turning them off is
-  enough (`UPDATE scheduler_task_config SET start_on_startup = 0, started = 0 WHERE ...`).
+  **openmrs-core 2.0 to 2.8** (a timer scheduler, which reads only these rows): core leaves a task
+  turned off (`UPDATE scheduler_task_config SET start_on_startup = 0, started = 0 WHERE ...`)
+  alone, though a module can still start one itself (below). Deleting the tasks that send, as for
+  2.9, rules that out.
 
   **openmrs-core 2.9 and later, 3.x included: turning a task off this way doesn't stop it.** These
   schedule tasks with JobRunr, which keeps its own jobs in the database, so the copy has the
@@ -353,21 +356,22 @@ look, not a complete list:
   with neither, at once (`JobRunrSchedulerService.onStartup` and `scheduleTask`). And a job holds a
   copy of its task, properties included, from when it was scheduled: a job the source scheduled
   runs as it was there, whatever its task's rows now say, and core doesn't reschedule a task that
-  already has one. So delete the tasks that send, with their properties, and then the source's
-  pending jobs; at startup core schedules again, from the rows, the tasks that are left:
+  already has one, whatever that job's state. So delete the tasks that send, with their
+  properties, and then all of JobRunr's jobs; at startup core schedules again, from the rows, the
+  tasks that are left:
 
   ```sql
   DELETE FROM scheduler_task_config_property WHERE task_config_id IN (<their ids>);
   DELETE FROM scheduler_task_config WHERE task_config_id IN (<their ids>);
   DELETE FROM jobrunr_recurring_jobs;
-  DELETE FROM jobrunr_jobs WHERE state NOT IN ('SUCCEEDED', 'FAILED', 'DELETED');
+  DELETE FROM jobrunr_jobs;
   ```
 
   (`jobrunr_` is JobRunr's default table prefix: `SHOW TABLES LIKE '%jobrunr%'` shows the names.)
 
-  On any version, a module that creates its task at startup creates it again, and modules can also
-  schedule work of their own outside these tables (their own timers): check the tasks, and the
-  logs, after the first start.
+  On any version, a module that creates its task at startup creates it again, a module can start
+  an existing task itself whatever its columns say, and modules can also schedule work of their own
+  outside these tables (their own timers): check the tasks, and the logs, after the first start.
 - **Global properties that point outward**: addresses, hosts, credentials, recipients, and the
   switches that turn sending on. There are a few hundred, so reading the whole list
   (`SELECT property FROM global_property ORDER BY property`) is the thorough way; this narrows it:
@@ -401,11 +405,16 @@ look, not a complete list:
   SMS and emails that the source hadn't sent yet when it was backed up. The copy would send them
   again. Look for tables named like `%queue%`, `%outbound%`, `%outbox%`, `%message%`,
   `%notification%`, `%alert%`, `%sms%`, `%email%`, and empty the ones holding outgoing work. Core
-  2.9 and later has one of its own: `outbox_event`, events not yet delivered (`status` `PENDING`),
-  each with its payload.
+  2.9 and later has one of its own: `outbox_event`, events not yet delivered (`status` `PENDING`,
+  or `PROCESSING`, which it retries), each with its payload.
 - **Reports sent on a schedule**: the reporting module's scheduled report requests
   (`reporting_report_request` rows with a `schedule`) and report processors that email or post the
   results (`reporting_report_processor`, whose `configuration` holds the recipients or address).
+- **Replication**, after a physical restore: a source that was itself a replica brings its replica
+  settings, and the copy's server connects to its primary as soon as it starts, `openmrs-db sql`
+  runs included. If the source was one, set `OPENMRS_DB_OPT_skip_slave_start=` in `openmrs-db.env`
+  (`skip_replica_start` on MySQL 8.0.26 and later) before the first run, then remove the settings
+  (`RESET SLAVE ALL`, or `RESET REPLICA ALL` on MySQL 8.0.22 and later) and the option.
 - **Users' own contact details**: notification preferences and addresses stay those of the real
   people.
 
@@ -414,7 +423,8 @@ look, not a complete list:
 - **The runtime properties and `openmrs.env`.** Mail and integration settings can be runtime
   properties: the source's are set aside, so they apply only if you carry them over
   ([Carrying over runtime properties](restore.md#carrying-over-runtime-properties)). Carry over only
-  what the copy should use.
+  what the copy should use. A search index kept in an Elasticsearch server (Hibernate Search's
+  Elasticsearch backend, set there) is the source's: point the copy at another.
 - **The data directory**, when it's restored: the event module's message store (`activemq-data/`)
   holds messages not yet delivered, which go to the modules that subscribed to them at startup (and
   from some, on to another system); delete it, with the instance stopped, if they shouldn't
