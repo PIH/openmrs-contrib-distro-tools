@@ -85,7 +85,11 @@ def _run_forwarding_signals(argv, env):
         if process.poll() is not None:
             return
         if own_group:
-            os.killpg(process.pid, signum)
+            # The group can be gone already: the script may have exited just now, before Popen noted it.
+            try:
+                os.killpg(process.pid, signum)
+            except ProcessLookupError:
+                pass
         else:
             process.send_signal(signum)
 

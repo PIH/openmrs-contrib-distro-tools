@@ -54,9 +54,9 @@ fi
 
 # Whatever happens from here, the instance is brought down again (as pihx stop does: openmrs-db's
 # container and the network it started on), with a long timeout: InnoDB writes everything out on a
-# clean shutdown, and a large database can take a while. Further Ctrl-Cs (and SIGTERM, SIGHUP) don't
-# stop the script part way through this; one can still interrupt docker compose itself, and if
-# anything of the instance is still there after that, it says so and fails.
+# clean shutdown, and a large database can take a while. Further Ctrl-Cs (and SIGTERM, SIGHUP) are
+# ignored from here, docker compose included, so they can't cut the stop short. If anything of the
+# instance is still there after it, it says so and fails.
 stop_db() {
     local status=$?
     trap '' INT TERM HUP
@@ -69,15 +69,17 @@ stop_db() {
     exit "$status"
 }
 trap stop_db EXIT
-# SIGTERM and SIGHUP wait for what's running to finish, then stop the database, as Ctrl-C does: bash
-# would otherwise run stop_db at once, with docker compose or the client still going.
+# SIGTERM and SIGHUP wait for what's running to finish, then stop the database: bash would otherwise
+# run stop_db at once, with docker compose or the client still going. Without a terminal, pihx sends
+# them to everything this runs too, so that's soon; at a terminal it sends them to this script alone,
+# which then waits for the start-up or the SQL to finish (docker stop needs a long --time for that).
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 # For when the database doesn't start: what docker compose said (e.g. that the port is taken) and the
 # database's own log, which goes with its container when this exits. Kept in the instance directory,
 # readable by its owner only (a database's errors can quote rows), and not printed.
-fail_with_log() { # <message> [docker compose's output]
+fail_with_log() { # <message> [docker compose's output] [a hint]
     local log="$PIHX_INSTANCE_DIR/openmrs-db-sql.log"
     (
         umask 077
@@ -88,14 +90,17 @@ fail_with_log() { # <message> [docker compose's output]
             docker logs "$db" 2>&1
         } > "$log"
     ) || true
-    die "$1 (its log is in $log)"
+    die "$1 (its log is in $log)${3:+. $3}"
 }
 
 echo "Starting openmrs-db alone" >&2
 up_output=$(compose up -d --no-deps openmrs-db 2>&1) || fail_with_log "couldn't start openmrs-db" "$up_output"
 # A large data directory can spend a long time in crash recovery first.
+unhealthy_hint="If OPENMRS_DB_PASSWORD has changed since the database was set up, its healthcheck can't"
+unhealthy_hint+=" log in: run pihx $PIHX_INSTANCE openmrs-db reset-accounts"
+echo "Waiting for openmrs-db to be ready (up to an hour; Ctrl-C to give up)" >&2
 "$PIHX_TOOLS/utils/wait-for-healthy.sh" --container="$db" --timeout=3600 >/dev/null ||
-    fail_with_log "$db didn't become healthy"
+    fail_with_log "$db didn't become healthy" "" "$unhealthy_hint"
 
 # The client in the database's image (MariaDB 11+ images have only mariadb), in the server's
 # character set when the instance sets one, so text in a script arrives as written.
@@ -103,7 +108,8 @@ client_args=(-uroot)
 [ -z "${OPENMRS_DB_OPT_character_set_server:-}" ] ||
     client_args+=("--default-character-set=$OPENMRS_DB_OPT_character_set_server")
 export MYSQL_PWD="$OPENMRS_DB_ROOT_PASSWORD"
-client='client=$(command -v mysql || command -v mariadb); exec "$client" "$@" openmrs'
+# Its process id is kept in the container, so an interrupted run can end it (below).
+client='echo $$ > /tmp/pihx-sql.pid; client=$(command -v mysql || command -v mariadb); exec "$client" "$@" openmrs'
 
 if [ -z "$statements" ] && [ -t 0 ]; then
     # At a terminal, Ctrl-C belongs to the mysql prompt (it cancels the statement being typed).
@@ -117,9 +123,10 @@ if [ -z "$statements" ] && [ -t 0 ]; then
 fi
 
 # Statements or a script, in batch mode, which stops at the first error with a non-zero status.
-# Ctrl-C (or SIGTERM, SIGHUP) ends the docker exec client (it reaches it from the terminal, or from pihx, which passes it
-# to this script's whole process group). That doesn't reach mysql in the container: it stops when the
-# database does, in stop_db, so a statement the client had already sent may still finish.
+# Ctrl-C ends the docker exec client (it reaches it from the terminal, or from pihx, which passes it
+# to this script's whole process group; SIGTERM and SIGHUP likewise, without a terminal). That doesn't
+# reach mysql in the container, which would go on with the statements it already has until the
+# database stops: so it's ended here first. A statement it was running may still finish.
 interrupted=
 trap 'interrupted=130' INT
 trap 'interrupted=143' TERM
@@ -131,7 +138,8 @@ else
     docker exec -i -e MYSQL_PWD "$db" sh -c "$client" sh "${client_args[@]}" || status=$?
 fi
 if [ -n "$interrupted" ]; then
-    echo "error: interrupted; the statements that had finished were applied" >&2
+    docker exec "$db" sh -c 'kill -9 "$(cat /tmp/pihx-sql.pid)"' >/dev/null 2>&1 || true
+    echo "error: interrupted; the statements that had finished were applied, and the one running may have been" >&2
     exit "$interrupted"
 fi
 [ "$status" -eq 0 ] || echo "error: the SQL failed (exit $status); statements before the failing one were applied" >&2

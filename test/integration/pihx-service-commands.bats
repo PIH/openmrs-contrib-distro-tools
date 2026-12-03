@@ -318,11 +318,11 @@ in_volume() { # <volume> <sh command>
     write_tiny_dump run/openmrs-db.sql
     run timeout 300 "$BIN/pihx" "$NAME" initialize --from "$BATS_TEST_TMPDIR/run"
     assert_success
-    "$BIN/pihx" "$NAME" openmrs-db sql -e 'UPDATE marker SET id = 8; SELECT SLEEP(300); UPDATE marker SET id = 9' > out.txt 2>&1 &
+    "$BIN/pihx" "$NAME" openmrs-db sql -e 'UPDATE marker SET id = 8; SELECT SLEEP(5); UPDATE marker SET id = 9' > out.txt 2>&1 &
     local pid=$! tries=0
     # until the statement is running in the database
     until docker exec "$NAME-openmrs-db" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e "SHOW PROCESSLIST"' 2>/dev/null |
-            grep -q 'SLEEP(300)'; do
+            grep -q 'SLEEP(5)'; do
         tries=$((tries + 1)); [ "$tries" -lt 300 ] || fail "the statement never started"
         sleep 0.5
     done
@@ -456,6 +456,7 @@ in_volume() { # <volume> <sh command>
     run timeout 300 "$BIN/pihx" "$NAME" openmrs-db sql -e 'SELECT 1'
     assert_failure
     assert_output --partial "didn't become healthy (its log is in $DIR/openmrs-db-sql.log)"
+    assert_output --partial "run pihx $NAME openmrs-db reset-accounts"
     assert_equal "$(stat -c %a "$DIR/openmrs-db-sql.log")" 600
     grep -q 'no.such.option' "$DIR/openmrs-db-sql.log"
     grep -q -- '--- docker compose up ---' "$DIR/openmrs-db-sql.log"

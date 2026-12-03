@@ -130,11 +130,14 @@ OPENMRS_DB_PORT='127.0.0.1:<port>'
 OPENMRS_HTTP_PORT='127.0.0.1:<port>'
 ```
 
-The same for any other service's published ports (OpenHIM's, SQL Server's). For a new instance, set
-them at `create`. On a Puppet host, edit the files while the instance is held; the first apply after
-the hold writes the declared ports back. Reach the copy with an SSH tunnel (`ssh -L
-<port>:127.0.0.1:<port> <host>`). A reverse proxy on the same host that forwards to one of these
-ports still reaches it: check the host has none for them.
+The same for any other service's published ports (OpenHIM's, SQL Server's, DHIS2's), except
+that some of those also build URLs from the port: set the URL itself as well, or it reads
+`localhost:127.0.0.1:<port>`. They are `OPENHIM_CONSOLE_URL` and `OPENHIM_CONSOLE_API_PORT`
+(from `OPENHIM_CONSOLE_HOST_PORT` and `OPENHIM_ADMIN_API_HOST_PORT`) and `DHIS2_BASE_URL` (from
+`DHIS2_HTTP_PORT`). For a new instance, set them at `create`. On a Puppet host, edit the files
+while the instance is held; the first apply after the hold writes the declared ports back. Reach
+the copy with an SSH tunnel (`ssh -L <port>:127.0.0.1:<port> <host>`). A reverse proxy on the
+same host that forwards to one of these ports still reaches it: check the host has none for them.
 
 ### What to restore
 
@@ -150,17 +153,27 @@ For OpenMRS's two volumes:
 
 - **`db-data`** is always restored; it's the copy.
 - **`openmrs-data`**: restoring it brings complex obs, attachments, the search index, Initializer's
-  checksums and anything modules keep there. Starting it empty means OpenMRS builds it on the first
-  start: the search index is rebuilt, Initializer loads all configuration, and complex obs and
-  attachments are missing (the rows that point to them stay, and viewing one fails). Keeping the
-  target's gives a data directory belonging to another database, with nothing gained: its
-  configuration comes from the image, and its runtime properties are written from `openmrs.env`.
-  If you keep it anyway, delete its search index and Initializer's checksums before the first start,
-  with the instance stopped (see [De-identification](#6-de-identification) for the search index):
+  checksums and anything modules keep there. Starting it empty means OpenMRS builds it on the
+  first start: Initializer loads all configuration, and complex obs and attachments are missing
+  (the rows that point to them stay, and viewing one fails). The search index is rebuilt only if
+  you clear `search.indexVersion` (below). Keeping the target's gives a data directory belonging
+  to another database, with nothing gained: its configuration comes from the image, and its
+  runtime properties are written from `openmrs.env`. If you keep it anyway, delete its search
+  index and Initializer's checksums before the first start, with the instance stopped:
 
   ```bash
   docker run --rm -v <name>_openmrs-data:/data alpine:3.21 rm -rf /data/lucene
   openmrs-utils clear-configuration-checksums --volume=<name>_openmrs-data
+  ```
+
+  **Whenever the copy has no search index of the source's** (`openmrs-data` started empty or kept
+  from the target, or a backup that left `lucene` out, as `OPENMRS_DATA_BACKUP_EXCLUDES` can), clear
+  `search.indexVersion` too ([Working on the stopped database](#working-on-the-stopped-database)).
+  OpenMRS rebuilds the index at startup only when that global property doesn't match its own
+  index version, and the restored one does: without it, patient search finds nothing.
+
+  ```bash
+  pihx <name> openmrs-db sql -e "DELETE FROM global_property WHERE property = 'search.indexVersion'"
   ```
 
 Other services' volumes follow the same choice; [Restoring](backups.md#restoring) lists what each
@@ -262,15 +275,15 @@ the instance, at the host's firewall. Docker's `DOCKER-USER` chain sees the cont
 firewalls such as ufw don't).
 
 The instance's network, `<name>_default`, exists only while something of the instance runs (`pihx
-stop` and `openmrs-db sql` remove it), and Docker gives it a new subnet each time it's created. So
-fix its subnet first, in an override file. Choose one that nothing else on the host uses
+stop` and `openmrs-db sql` remove it), and Docker gives it a new subnet each time it's created.
+So fix its subnet first, in an override file. Choose one that nothing else on the host uses
 (`docker network inspect $(docker network ls -q) -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'`
-lists those in use), that isn't part of the host's own networks, and that is outside the ranges
-Docker hands out to new networks (`default-address-pools` in `/etc/docker/daemon.json`; by default
-172.17.0.0/12 and 192.168.0.0/16): while the instance is stopped, Docker could give part of a range
-inside them to another network, and the next start would fail, or the rule below match that network
-too. A top-level `networks:` in any of the instance's `<svc>.override.yaml` files applies to the
-whole instance:
+lists those in use), that isn't part of the host's own networks, and that is outside the
+ranges Docker hands out to new networks (`default-address-pools` in `/etc/docker/daemon.json`;
+by default 172.17.0.0/16 to 172.31.0.0/16, and 192.168.0.0/16): while the instance is stopped,
+Docker could give part of a range inside them to another network, and the next start would fail,
+or the rule below match that network too. A top-level `networks:` in any of the instance's
+`<svc>.override.yaml` files applies to the whole instance:
 
 ```yaml
 # e.g. in openmrs.override.yaml
@@ -315,13 +328,17 @@ Before the first start ([Working on the stopped database](#working-on-the-stoppe
 of these exist depends on the distribution, its version and its modules, so treat this as where to
 look, not a complete list:
 
-- **Scheduled tasks.** What runs on its own once OpenMRS starts:
+- **Scheduled tasks.** What runs on its own once OpenMRS starts. On openmrs-core 2.0 to 2.8, the
+  tasks set to start:
 
   ```sql
-  SELECT name, schedulable_class, start_on_startup, started
+  SELECT task_config_id, name, schedulable_class, start_on_startup, started
     FROM scheduler_task_config
    WHERE start_on_startup = 1 OR started = 1;
   ```
+
+  On 2.9 and later, every task, whatever those columns say (below): the same query without the
+  `WHERE`.
 
   Stop those that send anything: exports and pushes, message senders, reminders, sync. How depends
   on the core version's scheduler.
@@ -398,10 +415,16 @@ look, not a complete list:
   properties: the source's are set aside, so they apply only if you carry them over
   ([Carrying over runtime properties](restore.md#carrying-over-runtime-properties)). Carry over only
   what the copy should use.
+- **The data directory**, when it's restored: the event module's message store (`activemq-data/`)
+  holds messages not yet delivered, which go to the modules that subscribed to them at startup (and
+  from some, on to another system); delete it, with the instance stopped, if they shouldn't
+  (`docker run --rm -v <name>_openmrs-data:/data alpine:3.21 rm -rf /data/activemq-data`). A
+  logging configuration there (`log4j2.xml` and the like) can send logs to another system.
 - **Other services in the instance**: DHIS2 has `DHIS2_TEST_COPY=true`, which turns off its email,
   SMS, sync and sending jobs at each `pihx <name> start` or `update`, before DHIS2 starts; not after
   a host reboot or a Docker restart, which bring DHIS2 back without it
-  ([dhis2](../services/dhis2/README.md#a-copy-of-production));
+  ([dhis2](../services/dhis2/README.md#a-copy-of-production)), and not its webhooks, event hooks
+  and routes (DHIS2 2.38 and later), which need checking by hand;
   OpenHIM's channels and mediators route to the systems they're configured for; PETL writes to the
   warehouse its settings name; a biometrics license activates as a new machine.
 - **The target's backups.** The `backups` service uploads to the target's own destination: decide

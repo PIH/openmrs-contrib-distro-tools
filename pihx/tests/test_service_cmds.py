@@ -193,6 +193,22 @@ class CommandsTest(ServiceCommandTest):
         # (it reaches the script before its trap is set, so there is no clean-up to see)
         self.assertNotIn("not-interrupted", out)
 
+    def test_a_signal_for_a_script_that_has_just_exited_doesnt_change_its_result(self):
+        script(self.app / "commands" / "hello", "sleep 2; exit 3\n")
+        no_terminal = mock.Mock()
+        no_terminal.isatty.return_value = False
+        gone = mock.Mock(side_effect=ProcessLookupError)
+        with mock.patch("pihx.script.sys.stdin", no_terminal), mock.patch("pihx.script.os.killpg", gone):
+            before = signal.signal(signal.SIGALRM, lambda *_: os.kill(os.getpid(), signal.SIGTERM))
+            signal.setitimer(signal.ITIMER_REAL, 0.5)
+            try:
+                status, _, err = run(["kz", "app", "hello"])
+            finally:
+                signal.signal(signal.SIGALRM, before)
+        self.assertTrue(gone.called)
+        self.assertEqual(status, 3, err)
+        self.assertNotIn("couldn't run", err)
+
     def test_forwarding_signals_takes_no_subprocess_options(self):
         script(self.app / "commands" / "hello", "exit 0\n")
         with self.assertRaises(TypeError):
