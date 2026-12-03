@@ -230,9 +230,11 @@ command that only reads should carry. Its exit status is `pihx`'s. Ctrl-C reache
 whatever it's running, and `pihx` waits for it to exit, still holding the lock, so a command that
 starts something can stop it again in an `EXIT` trap. At a terminal (`pihx` run with stdin and
 stdout both on one) the terminal sends Ctrl-C to them all, and SIGTERM or SIGHUP sent to `pihx`
-reaches the command alone, which acts on it once what it's running has finished. Without one (stdin
-or stdout redirected, `ssh` without `-t`, cron) the command runs in a process group of its own, and
-`pihx` sends Ctrl-C, SIGTERM and SIGHUP to that whole group.
+reaches the command alone: a bash command that doesn't trap them runs its `EXIT` trap at once,
+leaving what it was running to go on, and one that traps them (`trap 'exit 143' TERM`) acts on
+them once that has finished. Without one (stdin or stdout redirected, `ssh` without `-t`, cron) the
+command runs in a process group of its own, and `pihx` sends Ctrl-C, SIGTERM and SIGHUP to that
+whole group.
 
 ### What a script's environment holds
 

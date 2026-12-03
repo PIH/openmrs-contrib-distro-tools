@@ -190,8 +190,11 @@ pihx <name> openmrs-db sql -e 'DELETE FROM <table>'
 pihx <name> openmrs-db sql < keep.sql
 ```
 
-The tables must have the same columns in both. `keep.sql` holds whatever those tables hold: treat
-it like the backup.
+The tables must have the same columns in both, and what their rows refer to (users, people,
+locations, ...) must be in the copy too: the dump turns off foreign key checks while it loads, so a
+row pointing at something the copy lacks loads without an error, and fails later. Deleting the
+copy's rows can fail the other way, when other tables refer to them. `keep.sql` holds whatever
+those tables hold: treat it like the backup.
 
 ## 4. Restore and summarize
 
@@ -236,9 +239,8 @@ Each run starts the database alone, runs the SQL as root on the `openmrs` databa
 database again, leaving the instance stopped. A script stops at its first error, with a non-zero
 status. The queries in steps 5 and 6 can be run any of these ways, but statements given with `-e`
 show in the host's `ps` and your shell history: anything holding a person's details or a secret
-goes in a script file. A statement that fails is printed with the error (whole by MariaDB's client,
-from the failing point on by MySQL's), so even from a file, a failing statement can show what it
-holds.
+goes in a script file. The client's error for a statement that fails can quote it, so even from
+a file, a failing statement can show what it holds.
 
 While it runs, the database is published on its usual port (`OPENMRS_DB_PORT`), as when the
 instance runs: publish it on the host only first ([Keeping it to the host](#keeping-it-to-the-host)).
@@ -261,10 +263,14 @@ firewalls such as ufw don't).
 
 The instance's network, `<name>_default`, exists only while something of the instance runs (`pihx
 stop` and `openmrs-db sql` remove it), and Docker gives it a new subnet each time it's created. So
-fix its subnet first, in an override file, choosing one that nothing else on the host uses
+fix its subnet first, in an override file. Choose one that nothing else on the host uses
 (`docker network inspect $(docker network ls -q) -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'`
-lists those in use). A top-level `networks:` in any of the instance's `<svc>.override.yaml` files
-applies to the whole instance:
+lists those in use), that isn't part of the host's own networks, and that is outside the ranges
+Docker hands out to new networks (`default-address-pools` in `/etc/docker/daemon.json`; by default
+172.17.0.0/12 and 192.168.0.0/16): while the instance is stopped, Docker could give part of a range
+inside them to another network, and the next start would fail, or the rule below match that network
+too. A top-level `networks:` in any of the instance's `<svc>.override.yaml` files applies to the
+whole instance:
 
 ```yaml
 # e.g. in openmrs.override.yaml
@@ -272,13 +278,13 @@ networks:
   default:
     ipam:
       config:
-        - subnet: 172.31.207.0/24
+        - subnet: 10.255.207.0/24
 ```
 
 Then, before the first start:
 
 ```bash
-sudo iptables -I DOCKER-USER -s 172.31.207.0/24 ! -d 172.31.207.0/24 \
+sudo iptables -I DOCKER-USER -s 10.255.207.0/24 ! -d 10.255.207.0/24 \
     -m conntrack --ctstate NEW -j REJECT
 ```
 
@@ -295,6 +301,9 @@ network, and still lets replies to requests coming in (the published ports, the 
   aren't covered.
 - Anything that reaches the outside through another system the copy can reach (a mail relay on the
   host, a database link) isn't covered either.
+- It covers IPv4 only (add the same rule with `ip6tables` if the instance's network has IPv6), and
+  needs iptables: a host whose Docker uses its nftables firewall has no `DOCKER-USER` chain.
+- It blocks the `backups` service's uploads too.
 
 Use it where the copy shouldn't talk to anything, and as a safety net while the checks below are
 done. It doesn't replace them: a copy whose integrations are turned off in the application can be
@@ -314,37 +323,53 @@ look, not a complete list:
    WHERE start_on_startup = 1 OR started = 1;
   ```
 
-  Stop those that send anything (`UPDATE scheduler_task_config SET start_on_startup = 0, started =
-  0 WHERE ...`): exports and pushes, message senders, reminders, sync. That's enough for OpenMRS
-  2.x's scheduler.
+  Stop those that send anything: exports and pushes, message senders, reminders, sync. How depends
+  on the core version's scheduler.
 
-  **openmrs-core 3.x (unreleased so far) is different: there, turning a task off this way doesn't
-  stop it.** It schedules tasks with JobRunr, which keeps its own jobs in the database, so the copy
-  has the source's. At startup it runs each `start_on_startup` task once, and schedules *every* task
-  that has no JobRunr job yet, whatever `started` says: on its repeat interval, at its start time,
-  or, with neither, at once (`JobRunrSchedulerService.onStartup` and `scheduleTask`). So on 3.x,
-  delete the tasks that send, with their properties, rather than turning them off:
+  **openmrs-core 2.0 to 2.8** (a timer scheduler, which reads only these rows): turning them off is
+  enough (`UPDATE scheduler_task_config SET start_on_startup = 0, started = 0 WHERE ...`).
+
+  **openmrs-core 2.9 and later, 3.x included: turning a task off this way doesn't stop it.** These
+  schedule tasks with JobRunr, which keeps its own jobs in the database, so the copy has the
+  source's. At startup core runs each `start_on_startup` task once, and schedules *every* task that
+  has no JobRunr job yet, whatever `started` says: on its repeat interval, at its start time, or,
+  with neither, at once (`JobRunrSchedulerService.onStartup` and `scheduleTask`). And a job holds a
+  copy of its task, properties included, from when it was scheduled: a job the source scheduled
+  runs as it was there, whatever its task's rows now say, and core doesn't reschedule a task that
+  already has one. So delete the tasks that send, with their properties, and then the source's
+  pending jobs; at startup core schedules again, from the rows, the tasks that are left:
 
   ```sql
   DELETE FROM scheduler_task_config_property WHERE task_config_id IN (<their ids>);
   DELETE FROM scheduler_task_config WHERE task_config_id IN (<their ids>);
+  DELETE FROM jobrunr_recurring_jobs;
+  DELETE FROM jobrunr_jobs WHERE state NOT IN ('SUCCEEDED', 'FAILED', 'DELETED');
   ```
 
-  and look in JobRunr's own tables (named `jobrunr_...` by default) for jobs the source had already
-  scheduled. A module that creates its task at startup creates it again: check the tasks after the
-  first start.
+  (`jobrunr_` is JobRunr's default table prefix: `SHOW TABLES LIKE '%jobrunr%'` shows the names.)
+
+  On any version, a module that creates its task at startup creates it again, and modules can also
+  schedule work of their own outside these tables (their own timers): check the tasks, and the
+  logs, after the first start.
 - **Global properties that point outward**: addresses, hosts, credentials, recipients, and the
-  switches that turn sending on:
+  switches that turn sending on. There are a few hundred, so reading the whole list
+  (`SELECT property FROM global_property ORDER BY property`) is the thorough way; this narrows it:
 
   ```sql
   SELECT property FROM global_property
-   WHERE property REGEXP 'url|uri|host|endpoint|server|email|mail|smtp|sms|phone|password|user|token|key|secret|enabled|recipient'
+   WHERE property REGEXP 'url|uri|host|ip|port|address|endpoint|server|remote|api|webhook|email|mail|smtp|sender|sms|phone|password|user|token|key|secret|enabled|recipient|fhir|hl7|dhis|sync|push|export'
    ORDER BY property;
   ```
 
   The list shows names only; check each one's value yourself. Clear or point elsewhere the ones that
   reach a real system (mail settings, SMS gateways, lab and HL7 or FHIR endpoints, DHIS2 or other
-  sync targets, national registries), and turn off features that message people.
+  sync targets, national registries), and turn off features that message people. Set a value
+  (`UPDATE global_property SET property_value = '' WHERE property = ...`) rather than deleting the
+  row: a module puts back a missing global property with its default at startup. And Initializer
+  sets again those the distribution's configuration holds (its `globalproperties` domain) whenever
+  that configuration has changed or its checksums are gone (an empty data directory,
+  `clear-configuration-checksums`, a newer image): check the configuration for endpoints too, and run
+  the query again after the first start.
 - **Other tables with endpoints or credentials**: e.g. `idgen_remote_source` (identifier sources on
   another server), and modules' own configuration tables. To find candidates:
 
@@ -357,8 +382,13 @@ look, not a complete list:
 
 - **Messages waiting to be sent**: queues of outgoing messages, notifications, HL7 or FHIR messages,
   SMS and emails that the source hadn't sent yet when it was backed up. The copy would send them
-  again. Look for tables named like `%queue%`, `%outbound%`, `%message%`, `%notification%`,
-  `%alert%`, `%sms%`, `%email%`, and empty the ones holding outgoing work.
+  again. Look for tables named like `%queue%`, `%outbound%`, `%outbox%`, `%message%`,
+  `%notification%`, `%alert%`, `%sms%`, `%email%`, and empty the ones holding outgoing work. Core
+  2.9 and later has one of its own: `outbox_event`, events not yet delivered (`status` `PENDING`),
+  each with its payload.
+- **Reports sent on a schedule**: the reporting module's scheduled report requests
+  (`reporting_report_request` rows with a `schedule`) and report processors that email or post the
+  results (`reporting_report_processor`, whose `configuration` holds the recipients or address).
 - **Users' own contact details**: notification preferences and addresses stay those of the real
   people.
 
@@ -477,8 +507,9 @@ identifying values to check them, and don't paste them anywhere.
 4. Check the application: logins, a patient search, a few pages; the distribution's smoke tests.
 5. Open it to its users (the normal `OPENMRS_HTTP_PORT`, `pihx <name> start`), and remove the hold
    (`sudo rm /etc/puppet/build-disabled-<instance>`) on a Puppet host.
-6. Delete the run directory, `keep.sql` and the `.restored*` runtime properties: each holds the
-   source's data or secrets.
+6. Delete the run directory, `keep.sql`, the `.restored*` runtime properties and, if `openmrs-db
+   sql` left one, `openmrs-db-sql.log` in the instance directory: each holds the source's data or
+   secrets.
 
 ## Turning this into a command
 

@@ -175,6 +175,12 @@ class CommandsTest(ServiceCommandTest):
         self.assertIn("pihx kz app hello", out)
         self.assertNotIn("not-interrupted", out)
 
+    def test_sighup_is_passed_on_the_same_way(self):
+        status, out, err = self.interrupted_command(signal.SIGHUP)
+        self.assertEqual(status, 129, err)
+        self.assertIn("pihx kz app hello", out)
+        self.assertNotIn("not-interrupted", out)
+
     def test_at_a_terminal_sigterm_reaches_the_script_and_pihx_waits_for_its_clean_up(self):
         status, out, err = self.interrupted_command(signal.SIGTERM, terminal=True)
         self.assertEqual(status, 143, err)

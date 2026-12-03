@@ -69,6 +69,10 @@ stop_db() {
     exit "$status"
 }
 trap stop_db EXIT
+# SIGTERM and SIGHUP wait for what's running to finish, then stop the database, as Ctrl-C does: bash
+# would otherwise run stop_db at once, with docker compose or the client still going.
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # For when the database doesn't start: what docker compose said (e.g. that the port is taken) and the
 # database's own log, which goes with its container when this exits. Kept in the instance directory,
@@ -103,26 +107,32 @@ client='client=$(command -v mysql || command -v mariadb); exec "$client" "$@" op
 
 if [ -z "$statements" ] && [ -t 0 ]; then
     # At a terminal, Ctrl-C belongs to the mysql prompt (it cancels the statement being typed).
+    # SIGTERM or SIGHUP stops the database at once (stop_db), which ends the prompt: waiting for the
+    # prompt to end could mean forever, e.g. once an SSH connection has dropped and pihx's container
+    # is stopped to recover.
+    trap - TERM HUP
     status=0
     docker exec -it -e MYSQL_PWD "$db" sh -c "$client" sh "${client_args[@]}" || status=$?
     exit "$status"
 fi
 
 # Statements or a script, in batch mode, which stops at the first error with a non-zero status.
-# Ctrl-C ends the docker exec client (it reaches it from the terminal, or from pihx, which passes it
+# Ctrl-C (or SIGTERM, SIGHUP) ends the docker exec client (it reaches it from the terminal, or from pihx, which passes it
 # to this script's whole process group). That doesn't reach mysql in the container: it stops when the
 # database does, in stop_db, so a statement the client had already sent may still finish.
-interrupted=false
-trap 'interrupted=true' INT
+interrupted=
+trap 'interrupted=130' INT
+trap 'interrupted=143' TERM
+trap 'interrupted=129' HUP
 status=0
 if [ -n "$statements" ]; then
     printf '%s\n' "$statements" | docker exec -i -e MYSQL_PWD "$db" sh -c "$client" sh "${client_args[@]}" || status=$?
 else
     docker exec -i -e MYSQL_PWD "$db" sh -c "$client" sh "${client_args[@]}" || status=$?
 fi
-if $interrupted; then
+if [ -n "$interrupted" ]; then
     echo "error: interrupted; the statements that had finished were applied" >&2
-    exit 130
+    exit "$interrupted"
 fi
 [ "$status" -eq 0 ] || echo "error: the SQL failed (exit $status); statements before the failing one were applied" >&2
 exit "$status"

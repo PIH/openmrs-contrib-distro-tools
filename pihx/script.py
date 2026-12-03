@@ -69,9 +69,10 @@ def _run_forwarding_signals(argv, env):
     At a terminal (stdin is one; the launcher gives pihx one only when its own stdin and stdout
     both are), the script stays in pihx's group, the terminal's foreground group (a password
     prompt or `docker exec -it` needs that), and Ctrl-C from the keyboard already reaches all of
-    it. The signal is passed to the script alone as well, which is what SIGTERM or SIGHUP sent to
-    pihx then reach: the script acts on them once the program it's running has finished. A shell
-    script's EXIT trap runs once either way.
+    it. The signal is passed to the script alone as well, which is all that SIGTERM or SIGHUP sent
+    to pihx then reach: a bash script that doesn't trap them runs its EXIT trap at once, leaving the
+    program it was running to go on; one that traps them acts on them once that program has
+    finished. A shell script's EXIT trap runs once either way.
 
     The handlers are in place before the script starts, so a signal can't arrive in between and end
     pihx (releasing the lock) with the script still running; one that comes before the script exists

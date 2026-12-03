@@ -120,6 +120,12 @@ It holds the instance lock throughout. A script, or the statements given with `-
 applied. Ctrl-C stops a script or statement part way; the statements that had finished stay applied.
 The client uses the `OPENMRS_DB_OPT_character_set_server` character set, so text arrives as written.
 
+If the SSH connection under a `mysql>` prompt drops, the prompt doesn't end: the database keeps
+running, published on its port, and the instance stays locked. Use `tmux` or `screen` for a prompt
+on a server. To recover, stop pihx's own container, giving it time to stop the database: find it in
+`docker ps --no-trunc --format '{{.ID}} {{.Image}} {{.Command}}' | grep pihx-runtime`, then
+`docker stop --time 600 <id>`.
+
 **Statements given with `-e` are on pihx's command line**, so the host's `ps` and your shell history
 show them. Put anything sensitive (a password, a person's details) in a file and pass it on standard
 input (`< script.sql`).
