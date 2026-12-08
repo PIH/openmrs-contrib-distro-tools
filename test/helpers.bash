@@ -280,15 +280,13 @@ from_folder() { # <entry> <source> [<entry> <source>...]
 # containers and networks (Compose's project label), its volumes (pihx's label, Compose's project
 # label, or named <name>_...) and its directory. Only a name under this run's RUN_PREFIX, so it can't
 # touch anything that isn't a test's.
-# Fails, naming them, if any container of instance <name> has an anonymous volume: a path its image
-# declares a VOLUME that the compose file doesn't mount. Removing the container (pihx stop) would leave
-# that volume behind; the compose file should mount the path, as a tmpfs if nothing needs it.
+# Fails, naming them, if any container of instance <name> has an anonymous volume (an image VOLUME
+# the compose file doesn't mount).
 assert_no_anonymous_volumes() { # <name>
     local ids found
     ids=$(docker ps -aq --filter "label=com.docker.compose.project=$1")
     [ -n "$ids" ] || { echo "assert_no_anonymous_volumes: $1 has no containers" >&2; return 1; }
-    # Each container's name, then its volume mounts as <volume>:<path>; an anonymous volume's name
-    # is 64 hex digits.
+    # <container> <volume>:<path>...; an anonymous volume's name is 64 hex digits.
     # shellcheck disable=SC2086 # one id per word
     found=$(docker inspect -f '{{.Name}}{{range .Mounts}}{{if eq .Type "volume"}} {{.Name}}:{{.Destination}}{{end}}{{end}}' $ids \
         | awk '{ for (i = 2; i <= NF; i++) if ($i ~ /^[0-9a-f]+:/ && index($i, ":") == 65) print substr($1, 2), substr($i, 66) }')

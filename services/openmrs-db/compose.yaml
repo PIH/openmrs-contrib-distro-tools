@@ -87,9 +87,7 @@ services:
     volumes:
       - ${PIHX_TOOLS}/services/openmrs-db/scripts/ensure-mysql-accounts.sh:/ensure-mysql-accounts.sh:ro
       - ${PIHX_TOOLS}/services/openmrs-db/scripts/mysql-accounts.sh:/mysql-accounts.sh:ro
-    # The image declares /var/lib/mysql a volume, which this container doesn't use (it connects to
-    # openmrs-db). A tmpfs there keeps Docker from making an anonymous volume for it, which removing
-    # the container (pihx stop) would leave behind.
+    # A VOLUME of the image this container doesn't use: a tmpfs leaves no anonymous volume behind.
     tmpfs:
       - /var/lib/mysql
     restart: "no"

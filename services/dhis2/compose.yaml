@@ -51,10 +51,8 @@ services:
     volumes:
       - ${PIHX_TOOLS}/services/dhis2/scripts/test-copy.sh:/test-copy.sh:ro
       - ${PIHX_TOOLS}/services/dhis2/scripts/test-copy.sql:/test-copy.sql:ro
-    # The image declares /var/lib/postgresql/data a volume, which this container doesn't use (it
-    # connects to dhis2-db). A tmpfs there keeps Docker from making an anonymous volume for it, which
-    # removing the container (pihx stop) would leave behind. Postgres 18+ images declare
-    # /var/lib/postgresql instead: change this path, and dhis2-db's mount, with that upgrade.
+    # A VOLUME of the image this container doesn't use: a tmpfs leaves no anonymous volume behind.
+    # Postgres 18+ images declare /var/lib/postgresql instead.
     tmpfs:
       - /var/lib/postgresql/data
     restart: "no"

@@ -44,9 +44,7 @@ services:
     command: ["--wiredTigerCacheSizeGB", "${OPENHIM_MONGO_CACHE_SIZE_GB}"]
     volumes:
       - mongo-data:/data/db
-    # The image also declares /data/configdb a volume, used only by a config server of a sharded
-    # cluster. A tmpfs there keeps Docker from making an anonymous volume for it, which removing the
-    # container (pihx stop) would leave behind.
+    # A VOLUME of the image a standalone mongod doesn't use: a tmpfs leaves no anonymous volume behind.
     tmpfs:
       - /data/configdb
     restart: unless-stopped

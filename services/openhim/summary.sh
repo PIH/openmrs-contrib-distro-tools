@@ -35,8 +35,7 @@ if [ -n "$(docker ps -q --filter "volume=$volume")" ]; then
     exit 1
 fi
 trap stop_temp EXIT
-# A tmpfs at /data/configdb, as mongo-db has (compose.yaml): the image declares it a volume, and
-# without it the docker rm above would leave an anonymous volume behind on every summary.
+# /data/configdb as a tmpfs, as in compose.yaml, so no anonymous volume is left behind.
 docker run -d --name "$temp" --network none --mount "type=volume,source=$volume,target=/data/db" \
     --tmpfs /data/configdb "$OPENHIM_MONGO_IMAGE_NAME:$OPENHIM_MONGO_IMAGE_TAG" \
     --bind_ip 127.0.0.1 --wiredTigerCacheSizeGB "${OPENHIM_MONGO_CACHE_SIZE_GB:-0.25}" >/dev/null
