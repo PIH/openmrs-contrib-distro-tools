@@ -58,7 +58,8 @@ The utilities run their tools in containers, from the images named in `utils/lib
 | `alpine:3.21` | file operations on volumes and directories |
 | `partnersinhealth/p7zip@sha256:...` | `.7z`/`.zip` archives (7-Zip 24.08, which reads a password from stdin). Pinned by digest, because the image has only moving tags |
 | `partnersinhealth/percona-0.1-4` | Percona XtraBackup's `innobackupex`, for MySQL 5.6 data directories (`backup-percona`, `convert-percona-backup`, `initialize`'s Percona restore) |
-| the database's own image | `mysqldump`, `mysql` and the like, from the server's image or `--client-image=` |
+| the database's own image | `mysqldump`, `mysql` and the like, from the server's image (`--container`) |
+| `mysql:8.4` (`MYSQL_CLIENT_IMAGE`) | the same tools for a server reached with `--host`, or `--client-image=` to use another (e.g. a MariaDB image). The 8.4 client reads MySQL 5.6 through 8.4 servers; a server's own mysqldump would be 5.6's, which can't read 8.x |
 
 The two `partnersinhealth` images above are still built and published from `docker-openmrs`, not
 from this repo, and stay so until they move here (TASKS-651): `build-images.yml` publishes only what

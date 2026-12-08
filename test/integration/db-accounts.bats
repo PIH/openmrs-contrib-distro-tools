@@ -56,6 +56,13 @@ assert_account_created() {
     assert_account_created
 }
 
+@test "the same on MySQL 8.4, and the account logs in with the utilities' 8.4 client" {
+    new_instance mysql 8.4
+    assert_account_created
+    run docker run --rm --network "${NAME}_default" -e MYSQL_PWD="$PW" "$MYSQL_CLIENT_IMAGE" mysql -h openmrs-db -upetl -N -e 'SELECT 1'
+    assert_output 1
+}
+
 @test "the same on MariaDB 11" {
     new_instance mariadb 11.4
     assert_account_created

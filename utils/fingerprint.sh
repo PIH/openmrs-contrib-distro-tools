@@ -4,7 +4,7 @@
 # passwords or other secrets are written.
 #
 # Usage: openmrs-utils fingerprint (--container=<name> | --host=<host> [--port=3306]
-#            [--client-image=mysql:5.6] [--user=root] | --db-volume=<volume or dir> [--image=mysql:5.6]
+#            [--client-image=<MYSQL_CLIENT_IMAGE>] [--user=root] | --db-volume=<volume or dir> [--image=mysql:5.6]
 #            [--server-opt=<flag>...]) [--database=openmrs]
 #            [--data-dir=<volume or dir> [--exclude-distribution-artifacts]] [--output=<file>]
 #        openmrs-utils fingerprint --data-dir=<volume or dir> --data-dir-only

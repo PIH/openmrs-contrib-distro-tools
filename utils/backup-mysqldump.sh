@@ -4,7 +4,7 @@
 # no CREATE DATABASE or USE, so it restores into a database of any name.
 #
 # Usage: openmrs-utils backup-mysqldump (--container=<name> | --host=<host> [--port=3306]
-#            [--client-image=mysql:5.6]) --output=<file> [--database=openmrs] [--user=root]
+#            [--client-image=<MYSQL_CLIENT_IMAGE>]) --output=<file> [--database=openmrs] [--user=root]
 #            [--strip-definers]
 #   --output          .sql, .gz (gzipped SQL), or .7z (encrypted, holding <name>.sql, and
 #                     streamed in, so the dump is never on disk unencrypted)

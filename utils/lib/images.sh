@@ -8,3 +8,6 @@ ALPINE_IMAGE=alpine:3.21
 P7ZIP_IMAGE=partnersinhealth/p7zip@sha256:cbfe95bf41ae3af04f952902e61c5891fc07f428373ca47f95977c7730c3e2c7
 # Percona XtraBackup's innobackupex, for MySQL 5.6 data directories.
 PERCONA_IMAGE=partnersinhealth/percona-0.1-4
+# The client (mysql, mysqldump) the utils/ scripts run for a server they reach with --host, unless
+# --client-image says otherwise. 8.4 talks to 5.6 through 8.4 servers (and MariaDB).
+MYSQL_CLIENT_IMAGE=mysql:8.4
