@@ -56,6 +56,25 @@ To turn it off again, run [`purge-binlogs`](../../docs/utilities.md) first, then
 (or, on MySQL 8+, add `OPENMRS_DB_OPT_skip_log_bin=''`) and run `pihx <name> start`: once binary
 logging is off, the server can't delete the binlogs it already has.
 
+## MySQL 8.4
+
+To run on MySQL 8.4, add the lines of [`mysql-8.4.env`](mysql-8.4.env) to the instance's `openmrs-db.env`
+with `OPENMRS_DB_IMAGE_TAG=8.4` (the default stays `5.6`). It is the one copy of the 8.4 option set:
+the tests and the Puppet module take it from there. Why each option:
+
+- `character_set_server`, `collation_server`: `utf8mb3` and `utf8mb3_general_ci`, which is what 5.6's
+  `utf8` and `utf8_general_ci` are. 8.4's own default is `utf8mb4`, which would mix with OpenMRS's `utf8mb3` data in joins and temporary tables.
+- `sql_mode`: 8.4's default adds `ONLY_FULL_GROUP_BY`, which 5.6 does not have, so queries that ran there could fail. The set is 5.6's default (`STRICT_TRANS_TABLES`, `NO_ZERO_IN_DATE`, `NO_ZERO_DATE`,
+  `ERROR_FOR_DIVISION_BY_ZERO`, `NO_ENGINE_SUBSTITUTION`) without `ONLY_FULL_GROUP_BY`.
+
+Not set: `mysql_native_password` (not loaded in 8.4; accounts use `caching_sha2_password`, which the
+8.4 client and current connectors support), and `restrict_fk_on_non_standard_key` (not needed by any test so far, so it isn't added unless one shows it is).
+
+Binary logging stays at 8.4's default: on, with a 30-day expiry. `binlog_expire_logs_seconds` replaces
+`expire_logs_days`, which 8.4 no longer has; set `OPENMRS_DB_OPT_binlog_expire_logs_seconds` per
+instance to change that server's expiry. [`mysql-accounts.sh`](scripts/mysql-accounts.sh) needs no change on 8.4:
+it creates accounts with `CREATE USER ... IDENTIFIED BY`, which uses the server's default plugin.
+
 ## MySQL accounts
 
 `openmrs-db-accounts` runs on every `start` and `update`, and first for any service that depends on

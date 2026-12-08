@@ -136,3 +136,25 @@ binlog_files() { # <instance>
     "$BIN/openmrs-docker" "$name" start >/dev/null 2>&1
     wait_for_mysql "$name-openmrs-db" root openmrs
 }
+
+# The MySQL 8.4 option set is data, in services/openmrs-db/mysql-8.4.env, so this test, the README and
+# Puppet use one copy. Appending it to an instance's openmrs-db.env is the documented way to use it.
+@test "an 8.4 instance with the documented options runs utf8mb3 and the 5.6-compatible sql_mode" {
+    local name set_file="$REPO_ROOT/services/openmrs-db/mysql-8.4.env"
+    name="$(instance)"
+    [ -f "$set_file" ] || fail "$set_file does not exist"
+    create_instance "$name" --services=openmrs-db
+    cat "$set_file" >> "$(env_file_of "$name" openmrs-db)"
+    set_env_value "$name" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
+    start_db "$name"
+    run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@version LIKE "8.4%", @@character_set_server, @@collation_server, @@sql_mode'
+    assert_output $'1\tutf8mb3\tutf8mb3_general_ci\tSTRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'
+    # a derived column (utf8mb3 here) compares with a utf8mb3_general_ci column without a collation error
+    run mysql_exec "$name-openmrs-db" openmrs 'CREATE TABLE openmrs.c (v VARCHAR(5) COLLATE utf8mb3_general_ci); INSERT INTO openmrs.c VALUES ("x"); CREATE TEMPORARY TABLE openmrs.t AS SELECT "x" AS c; SELECT COUNT(*) FROM openmrs.t JOIN openmrs.c ON openmrs.t.c = openmrs.c.v'
+    assert_output 1
+    # binary logging stays at the 8.x default (on, 30 days)
+    run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@log_bin, @@binlog_expire_logs_seconds'
+    assert_output $'1\t2592000'
+    run mysql_exec "$name-openmrs-db" openmrs 'SELECT plugin FROM mysql.user WHERE user="openmrs"'
+    assert_output caching_sha2_password
+}

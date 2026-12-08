@@ -61,6 +61,8 @@ assert_account_created() {
     assert_account_created
     run docker run --rm --network "${NAME}_default" -e MYSQL_PWD="$PW" "$MYSQL_CLIENT_IMAGE" mysql -h openmrs-db -upetl -N -e 'SELECT 1'
     assert_output 1
+    run db_as root openmrs "SELECT plugin FROM mysql.user WHERE user='petl'"
+    assert_output caching_sha2_password
 }
 
 @test "the same on MariaDB 11" {
