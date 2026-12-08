@@ -35,8 +35,9 @@ if [ -n "$(docker ps -q --filter "volume=$volume")" ]; then
     exit 1
 fi
 trap stop_temp EXIT
+# /data/configdb as a tmpfs, as in compose.yaml, so no anonymous volume is left behind.
 docker run -d --name "$temp" --network none --mount "type=volume,source=$volume,target=/data/db" \
-    "$OPENHIM_MONGO_IMAGE_NAME:$OPENHIM_MONGO_IMAGE_TAG" \
+    --tmpfs /data/configdb "$OPENHIM_MONGO_IMAGE_NAME:$OPENHIM_MONGO_IMAGE_TAG" \
     --bind_ip 127.0.0.1 --wiredTigerCacheSizeGB "${OPENHIM_MONGO_CACHE_SIZE_GB:-0.25}" >/dev/null
 for _ in $(seq 120); do
     if docker exec "$temp" mongosh --quiet --eval 'quit(db.adminCommand("ping").ok ? 0 : 1)' >/dev/null 2>&1; then

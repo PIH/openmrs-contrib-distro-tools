@@ -51,6 +51,10 @@ services:
     volumes:
       - ${PIHX_TOOLS}/services/dhis2/scripts/test-copy.sh:/test-copy.sh:ro
       - ${PIHX_TOOLS}/services/dhis2/scripts/test-copy.sql:/test-copy.sql:ro
+    # A VOLUME of the image this container doesn't use: a tmpfs leaves no anonymous volume behind.
+    # Postgres 18+ images declare /var/lib/postgresql instead.
+    tmpfs:
+      - /var/lib/postgresql/data
     restart: "no"
 
   # DHIS2 in the stock Tomcat for its Java (DHIS2_TOMCAT_TAG), as the image's user, root. Our

@@ -87,6 +87,9 @@ services:
     volumes:
       - ${PIHX_TOOLS}/services/openmrs-db/scripts/ensure-mysql-accounts.sh:/ensure-mysql-accounts.sh:ro
       - ${PIHX_TOOLS}/services/openmrs-db/scripts/mysql-accounts.sh:/mysql-accounts.sh:ro
+    # A VOLUME of the image this container doesn't use: a tmpfs leaves no anonymous volume behind.
+    tmpfs:
+      - /var/lib/mysql
     restart: "no"
 
 # External, named as Compose named them: pihx creates them (pihx/volumes.py) and only `pihx

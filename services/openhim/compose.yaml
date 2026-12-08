@@ -44,6 +44,9 @@ services:
     command: ["--wiredTigerCacheSizeGB", "${OPENHIM_MONGO_CACHE_SIZE_GB}"]
     volumes:
       - mongo-data:/data/db
+    # A VOLUME of the image a standalone mongod doesn't use: a tmpfs leaves no anonymous volume behind.
+    tmpfs:
+      - /data/configdb
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand('ping').ok ? 0 : 1)"]

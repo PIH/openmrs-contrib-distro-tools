@@ -132,7 +132,10 @@ volumes:
     name: ${SERVICE_NAME}_<volume>
 ```
 
-Only a restore overlay's staging volumes (e.g. `db-init`) stay Compose's own. A compose file has no
+Only a restore overlay's staging volumes (e.g. `db-init`) stay Compose's own. A container mounts every
+`VOLUME` its image declares, as a `tmpfs:` if nothing needs the data; otherwise Docker gives it an
+anonymous volume that removing the container leaves behind (`assert_no_anonymous_volumes` in
+`test/helpers.bash` checks for them). A compose file has no
 relative host paths (Compose would resolve them against the instance directory), so what it mounts
 from the tools directory is `${PIHX_TOOLS}/services/<svc>/scripts/<file>`.
 
