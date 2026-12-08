@@ -127,6 +127,8 @@ INSERT INTO jobconfiguration (jobconfigurationid, name, jobtype, enabled) VALUES
     assert_output "dhis2-test-copy: outbound email and sending jobs turned off"
     run docker inspect -f '{{.State.ExitCode}}' "$NAME-dhis2-test-copy"
     assert_output 0
+    # The guard has the image's /var/lib/postgresql/data as a tmpfs, not an anonymous volume.
+    assert_no_anonymous_volumes "$NAME"
 }
 
 @test "test-copy guard changes nothing when DHIS2_TEST_COPY is false" {

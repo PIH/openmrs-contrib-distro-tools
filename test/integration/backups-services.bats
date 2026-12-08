@@ -147,6 +147,8 @@ mongo_eval() { # <name> <javascript>
     start_openhim "$NAME" openhim,backups
     timeout 600 "$BIN/pihx" "$NAME" start >/dev/null 2>&1
     timeout 300 "$BIN/pihx" "$NAME" wait >/dev/null 2>&1
+    # mongo-db has the image's /data/configdb as a tmpfs, not an anonymous volume.
+    assert_no_anonymous_volumes "$NAME"
     mongo_eval "$NAME" 'db.transactions.insertOne({_id: "drill-1", status: "Successful", request: {timestamp: new Date("2026-01-02T03:04:05Z")}})' >/dev/null
     # Nothing writes to the database between the backup and the summary (openhim-core records metrics).
     docker stop "$NAME-openhim-core" >/dev/null

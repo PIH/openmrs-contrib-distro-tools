@@ -42,6 +42,8 @@ assert_account_created() {
     assert_output --partial 'Database openmrs_warehouse ready'
     run db_as petl "$PW" 'SHOW DATABASES LIKE "openmrs_warehouse"'
     assert_output openmrs_warehouse
+    # openmrs-db-accounts has the image's /var/lib/mysql as a tmpfs, not an anonymous volume.
+    assert_no_anonymous_volumes "$NAME"
 }
 
 @test "start creates a declared account, its databases and grants, with a password needing quoting (MySQL 5.6)" {
