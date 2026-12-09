@@ -13,6 +13,8 @@ setup_file() {
     mysql_exec "$LEGACY_DB" openmrs "
         CREATE TABLE openmrs.patient_note (id INT PRIMARY KEY, note VARCHAR(64) CHARACTER SET utf8,
             date_created DATETIME, birthdate DATE) ENGINE=InnoDB;
+        CREATE TABLE openmrs.old_defaults (id INT PRIMARY KEY, created DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
+            due DATE NOT NULL DEFAULT '2020-00-15', ok DATETIME DEFAULT '2020-01-15 00:00:00') ENGINE=InnoDB;
         INSERT INTO openmrs.patient_note VALUES
             (1, 'secret-note-value', '0000-00-00 00:00:00', '2020-00-15'),
             (2, 'fine', '2026-01-01 00:00:00', '2020-01-15');
@@ -39,6 +41,10 @@ preflight() { MYSQL_PASSWORD=openmrs "$UTILS/mysql-upgrade-preflight.sh" "$@"; }
     # Row 1 holds a zero datetime and a zero-month date.
     assert_line $'zero_dates\t1\tpatient_note.date_created'
     assert_line $'zero_dates\t1\tpatient_note.birthdate'
+    # A column default that 8.4 rejects on any ALTER TABLE; the default itself is never printed.
+    assert_line $'zero_defaults\t1\told_defaults.created'
+    assert_line $'zero_defaults\t1\told_defaults.due'
+    refute_line --partial old_defaults.ok
     assert_line $'non_innodb_tables\t1\told_style MyISAM'
     assert_line $'definers\t3\troot@%'
     assert_line $'definers\t1\tgone@nowhere'
@@ -63,7 +69,7 @@ preflight() { MYSQL_PASSWORD=openmrs "$UTILS/mysql-upgrade-preflight.sh" "$@"; }
 @test "a clean database reports 0 for every check" {
     run preflight --container="$CLEAN_DB"
     assert_success
-    for check in zero_dates non_innodb_tables broken_views invalid_utf8 reserved_names; do
+    for check in zero_dates zero_defaults non_innodb_tables broken_views invalid_utf8 reserved_names; do
         assert_line $"$check"$'\t0\t-'
     done
     assert_line $'definers\t0\t-'
@@ -76,7 +82,7 @@ preflight() { MYSQL_PASSWORD=openmrs "$UTILS/mysql-upgrade-preflight.sh" "$@"; }
     start_source_db "$db" mysql:8.4
     run preflight --container="$db"
     assert_success
-    for check in zero_dates non_innodb_tables definers broken_views invalid_utf8 reserved_names; do
+    for check in zero_dates zero_defaults non_innodb_tables definers broken_views invalid_utf8 reserved_names; do
         assert_line $"$check"$'\t0\t-'
     done
 }
