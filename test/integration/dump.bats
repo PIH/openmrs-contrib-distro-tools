@@ -274,6 +274,39 @@ initialize_from() { # <dump>
     assert_output $'3\n3'
 }
 
+# The import runs as root, so it makes root the definer of a stripped dump's routines and triggers.
+# From MySQL 8.0.16 an account without SYSTEM_USER can't drop or replace an object whose definer has
+# it, and OpenMRS's Liquibase re-creates its routines at every start (zldmu's first 8.4 start failed
+# on DROP PROCEDURE). So the restore hands them to the instance's account.
+@test "on 8.4, a restored dump's routines and triggers belong to the instance's account, which can replace them" {
+    NAME="$(instance)"
+    create_instance_84 "$NAME" --services=openmrs-db
+    cat > out.sql <<'EOF'
+CREATE TABLE visit (id INT);
+CREATE TABLE visit_log (id INT);
+DELIMITER ;;
+CREATE FUNCTION answer() RETURNS INT DETERMINISTIC RETURN 42 ;;
+CREATE PROCEDURE ping() SELECT 1 ;;
+CREATE TRIGGER visit_ins AFTER INSERT ON visit FOR EACH ROW INSERT INTO visit_log VALUES (NEW.id) ;;
+DELIMITER ;
+EOF
+    run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
+    assert_success
+    "$BIN/openmrs-docker" "$NAME" start >/dev/null 2>&1
+    wait_for_mysql "$NAME-openmrs-db" root openmrs
+
+    run mysql_exec "$NAME-openmrs-db" openmrs "
+        SELECT routine_name, definer FROM information_schema.routines WHERE routine_schema = 'openmrs'
+        UNION ALL SELECT trigger_name, definer FROM information_schema.triggers WHERE trigger_schema = 'openmrs'
+        ORDER BY 1"
+    assert_output $'answer\topenmrs@%\nping\topenmrs@%\nvisit_ins\topenmrs@%'
+    run mysql_exec "$NAME-openmrs-db" openmrs 'INSERT INTO openmrs.visit VALUES (7); SELECT id FROM openmrs.visit_log'
+    assert_output 7
+    run docker exec "$NAME-openmrs-db" mysql -h127.0.0.1 -uopenmrs -popenmrs openmrs -N -e "
+        DROP FUNCTION answer; DROP PROCEDURE ping; DROP TRIGGER visit_ins; SELECT 'replaced'"
+    assert_output --partial replaced
+}
+
 # 8.4 has binary logging on by default: the import itself isn't logged, the next start logs again.
 # The instance's own --log-bin (as for PETL's binlog reader) doesn't turn it on for the import.
 @test "on 8.4, initialize imports a dump without binlogs; the next start has binary logging on" {

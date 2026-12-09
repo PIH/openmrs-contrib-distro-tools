@@ -29,3 +29,9 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # Then hands the routines and triggers the import made to the instance's account, so OpenMRS can
+      # replace them on MySQL 8 (the script says why). "zz-" sorts it after the dump.
+      - type: bind
+        source: ${PIHX_TOOLS}/services/openmrs-db/restore/hand-routines-to-account.sh
+        target: /docker-entrypoint-initdb.d/zz-hand-routines-to-account.sh
+        read_only: true

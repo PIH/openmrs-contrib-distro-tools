@@ -367,6 +367,15 @@ a second rather than at every commit (`innodb_flush_log_at_trx_commit=2`; the du
 override the instance's own settings of the same options, and step 8's start has the instance's own
 again.
 
+The import runs as root, and a dump taken with `--strip-definers` names no definers, so root would
+become the definer of its functions, procedures and triggers. From MySQL 8.0.16 an account without
+`SYSTEM_USER` can't drop or replace an object whose definer has it, and OpenMRS's Liquibase
+re-creates its routines at every start as the instance's account: zldmu's first 8.4 start failed on
+`DROP PROCEDURE`. So after the import, on MySQL 8, the restore hands the `openmrs` database's
+routines and triggers from root to the instance's account
+([hand-routines-to-account.sh](../services/openmrs-db/restore/hand-routines-to-account.sh)).
+Other databases in the dump keep root as their definer.
+
 `test/integration/dump.bats` restores such a dump and checks that the row counts, functions, views
 and triggers match the source and that a trigger fires. It also covers a `DATETIME` holding
 `0000-00-00 00:00:00`, which 5.6 allowed and the 8.4 options (`NO_ZERO_DATE`, strict mode) don't:

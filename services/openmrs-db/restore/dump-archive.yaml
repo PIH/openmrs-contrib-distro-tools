@@ -50,6 +50,11 @@ services:
       OPENMRS_DB_OPT_innodb_flush_log_at_trx_commit: "2"
     volumes:
       - db-init:/docker-entrypoint-initdb.d
+      # As in dump.yaml: hands the routines and triggers the import made to the instance's account.
+      - type: bind
+        source: ${PIHX_TOOLS}/services/openmrs-db/restore/hand-routines-to-account.sh
+        target: /docker-entrypoint-initdb.d/zz-hand-routines-to-account.sh
+        read_only: true
 
 volumes:
   db-init:
