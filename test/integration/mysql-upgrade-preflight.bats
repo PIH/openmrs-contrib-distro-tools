@@ -1,0 +1,99 @@
+#!/usr/bin/env bats
+# mysql-upgrade-preflight reports what in a MySQL 5.6 database MySQL 8.4 rejects, without row values.
+
+load ../helpers
+
+setup_file() {
+    export CLEAN_DB="$(file_res clean)"
+    export LEGACY_DB="$(file_res legacy)"
+    start_source_db "$CLEAN_DB"
+    start_source_db "$LEGACY_DB"
+    # Each legacy problem once, and a value that must never be written out. mysql:5.6's default
+    # sql_mode lets the zero dates in. (Invalid UTF-8 can't be seeded: 5.6 truncates it on insert.)
+    mysql_exec "$LEGACY_DB" openmrs "
+        CREATE TABLE openmrs.patient_note (id INT PRIMARY KEY, note VARCHAR(64) CHARACTER SET utf8,
+            date_created DATETIME, birthdate DATE) ENGINE=InnoDB;
+        INSERT INTO openmrs.patient_note VALUES
+            (1, 'secret-note-value', '0000-00-00 00:00:00', '2020-00-15'),
+            (2, 'fine', '2026-01-01 00:00:00', '2020-01-15');
+        CREATE TABLE openmrs.old_style (id INT) ENGINE=MyISAM;
+        CREATE TABLE openmrs.ranking (id INT, \`rank\` INT) ENGINE=InnoDB;
+        CREATE TABLE openmrs.\`groups\` (id INT) ENGINE=InnoDB;
+        CREATE FUNCTION openmrs.answer() RETURNS INT DETERMINISTIC RETURN 42;
+        CREATE VIEW openmrs.note_ids AS SELECT id FROM openmrs.patient_note;
+        CREATE DEFINER=\`gone\`@\`nowhere\` SQL SECURITY DEFINER VIEW openmrs.orphan_view AS SELECT id FROM openmrs.patient_note;
+        CREATE TABLE openmrs.dropped (id INT) ENGINE=InnoDB;
+        CREATE VIEW openmrs.broken_view AS SELECT id FROM openmrs.dropped;
+        DROP TABLE openmrs.dropped;"
+}
+teardown_file() { common_teardown_file; }
+
+setup() { cd "$BATS_TEST_TMPDIR"; }
+teardown() { common_teardown; }
+
+preflight() { MYSQL_PASSWORD=openmrs "$UTILS/mysql-upgrade-preflight.sh" "$@"; }
+
+@test "reports each legacy problem by schema object name, and no row values" {
+    run preflight --container="$LEGACY_DB"
+    assert_success
+    # Row 1 holds a zero datetime and a zero-month date.
+    assert_line $'zero_dates\t1\tpatient_note.date_created'
+    assert_line $'zero_dates\t1\tpatient_note.birthdate'
+    assert_line $'non_innodb_tables\t1\told_style MyISAM'
+    assert_line $'definers\t3\troot@%'
+    assert_line $'definers\t1\tgone@nowhere'
+    assert_line $'broken_views\t1\tbroken_view'
+    assert_line $'broken_views\t1\torphan_view'
+    assert_line $'invalid_utf8\t0\t-'
+    assert_line $'reserved_names\t1\tcolumn ranking.rank'
+    assert_line $'reserved_names\t1\ttable groups'
+    assert_line --regexp $'^disk\t0\tfree_mb=[0-9]+ needed_mb=[0-9]+ database_mb=[0-9]+$'
+    refute_output --partial secret-note-value
+    refute_output --partial '2020-'
+    refute_output --partial '0000-00-00'
+}
+
+@test "--skip-utf8 leaves out invalid_utf8" {
+    run preflight --container="$LEGACY_DB" --skip-utf8
+    assert_success
+    refute_line --regexp '^invalid_utf8'
+    assert_line --partial zero_dates
+}
+
+@test "a clean database reports 0 for every check" {
+    run preflight --container="$CLEAN_DB"
+    assert_success
+    for check in zero_dates non_innodb_tables broken_views invalid_utf8 reserved_names; do
+        assert_line $"$check"$'\t0\t-'
+    done
+    assert_line $'definers\t0\t-'
+    assert_line --regexp $'^disk\t0\t'
+}
+
+@test "works against MySQL 8.4, reporting 0s" {
+    local db
+    db="$(res db84)"
+    start_source_db "$db" mysql:8.4
+    run preflight --container="$db"
+    assert_success
+    for check in zero_dates non_innodb_tables definers broken_views invalid_utf8 reserved_names; do
+        assert_line $"$check"$'\t0\t-'
+    done
+}
+
+@test "reaches a server over --host" {
+    local db port
+    db="$(res hostdb)"
+    docker run -d --name "$db" -p 127.0.0.1::3306 -e MYSQL_ROOT_PASSWORD=openmrs -e MYSQL_DATABASE=openmrs "$MYSQL_IMAGE" >/dev/null
+    wait_for_mysql "$db" root openmrs
+    port=$(docker port "$db" 3306/tcp | head -1 | sed 's/.*://')
+    run preflight --host=127.0.0.1 --port="$port"
+    assert_success
+    assert_line $'zero_dates\t0\t-'
+}
+
+@test "a database that isn't there is an error" {
+    run preflight --container="$CLEAN_DB" --database=nope
+    assert_failure
+    assert_output --partial 'no database nope'
+}
