@@ -404,13 +404,30 @@ class Restore:
     def project_volumes(self):
         return list_volumes(self.env(), f"label=com.docker.compose.project={self.inst.name}")
 
+    def model(self):
+        """The instance's resolved compose model (all profiles), without the overlays: they may
+        need values only a restore/prepare hook gives, which runs later."""
+        return json.loads(self.base.run("--profile", "*", "config", "--format", "json",
+                                        stdout=subprocess.PIPE, text=True).stdout or "{}")
+
+    @staticmethod
+    def own_mounts(config, svc):
+        """The named-volume mounts (as the model <config> gives them, overrides included) of the
+        containers <svc>'s own compose.yaml defines."""
+        own = services_module.parse_yaml(svc.compose_file.read_text()).get("services") or {}
+        mounts = []
+        for container in own:
+            for volume in (config.get("services", {}).get(container) or {}).get("volumes", []):
+                if volume.get("type") == "volume" and volume.get("source"):
+                    mounts.append(volume)
+        return mounts
+
     def volumes_to_be_new(self):
         """The volumes of every service of the instance that declares a restore: those its own
         containers mount and those its overlays mount or declare. Of the external volumes, only
         the instance's own (<instance>_<volume>, as its services declare them): another (e.g. a
         backups volume an override shares) isn't the instance's, so it's left out."""
-        config = json.loads(self.base.run("--profile", "*", "config", "--format", "json",
-                                          stdout=subprocess.PIPE, text=True).stdout or "{}")
+        config = self.model()
         top = config.get("volumes") or {}
 
         def name_of(volume):
@@ -424,11 +441,8 @@ class Restore:
         for svc in self.inst.services:
             if not svc.manifest.restore:
                 continue
-            own = services_module.parse_yaml(svc.compose_file.read_text()).get("services") or {}
-            for container in own:
-                for volume in (config.get("services", {}).get(container) or {}).get("volumes", []):
-                    if volume.get("type") == "volume" and volume.get("source"):
-                        names.add(name_of(volume["source"]))
+            for volume in self.own_mounts(config, svc):
+                names.add(name_of(volume["source"]))
             for overlay in svc.restore_overlays():
                 declared, mounted = services_module.overlay_volumes(
                     services_module.read_overlay(overlay))
