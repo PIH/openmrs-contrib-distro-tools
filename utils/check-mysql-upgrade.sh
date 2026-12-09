@@ -144,8 +144,7 @@ zero_defaults() {
          JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
          WHERE c.table_schema = $DB_LIT AND t.table_type = 'BASE TABLE'
            AND c.data_type IN ('date', 'datetime', 'timestamp') AND c.column_default REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
-           AND (SUBSTRING(c.column_default, 1, 4) = '0000' OR SUBSTRING(c.column_default, 6, 2) = '00'
-                OR SUBSTRING(c.column_default, 9, 2) = '00')
+           AND (SUBSTRING(c.column_default, 6, 2) = '00' OR SUBSTRING(c.column_default, 9, 2) = '00')
          ORDER BY c.table_name, c.ordinal_position"
 }
 

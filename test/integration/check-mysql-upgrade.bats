@@ -14,7 +14,8 @@ setup_file() {
         CREATE TABLE openmrs.patient_note (id INT PRIMARY KEY, note VARCHAR(64) CHARACTER SET utf8,
             date_created DATETIME, birthdate DATE) ENGINE=InnoDB;
         CREATE TABLE openmrs.old_defaults (id INT PRIMARY KEY, created DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00',
-            due DATE NOT NULL DEFAULT '2020-00-15', ok DATETIME DEFAULT '2020-01-15 00:00:00') ENGINE=InnoDB;
+            due DATE NOT NULL DEFAULT '2020-00-15', ok DATETIME DEFAULT '2020-01-15 00:00:00',
+            year_zero DATE DEFAULT '0000-01-15') ENGINE=InnoDB;
         INSERT INTO openmrs.patient_note VALUES
             (1, 'secret-note-value', '0000-00-00 00:00:00', '2020-00-15'),
             (2, 'fine', '2026-01-01 00:00:00', '2020-01-15');
@@ -45,6 +46,8 @@ check() { MYSQL_PASSWORD=openmrs "$UTILS/check-mysql-upgrade.sh" "$@"; }
     assert_line $'zero_defaults\t1\told_defaults.created'
     assert_line $'zero_defaults\t1\told_defaults.due'
     refute_line --partial old_defaults.ok
+    # A zero year alone: neither NO_ZERO_DATE nor NO_ZERO_IN_DATE rejects it.
+    refute_line --partial old_defaults.year_zero
     assert_line $'non_innodb_tables\t1\told_style MyISAM'
     assert_line $'definers\t3\troot@%'
     assert_line $'definers\t1\tgone@nowhere'
