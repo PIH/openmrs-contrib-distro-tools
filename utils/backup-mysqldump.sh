@@ -12,6 +12,8 @@
 #                     server without the source's accounts (see strip-mysqldump-definers)
 #   MYSQL_PASSWORD    password for --user (required)
 #   ARCHIVE_PASSWORD  password for a .7z (required for one; on 7z's command line while it runs)
+#
+# On stderr, one line per table as the dump reaches it: Dumping table <n> of <total>: <table>.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -47,9 +49,30 @@ mysql_connect "$DB_PASSWORD"
 
 # shellcheck source=lib/in-container/mysqldump-options.sh
 . "$UTILS_DIR/lib/in-container/mysqldump-options.sh"
+# mysqldump --verbose writes "-- Retrieving table structure for table <name>..." to stderr as it
+# starts each table (views included), in SHOW TABLES order. Those become "Dumping table <n> of
+# <total>: <name>"; its other "-- " lines are dropped, and anything else (its errors) passes through.
+progress() { # <total>
+    awk -v total="$1" '
+        /^-- Retrieving table structure for table .*\.\.\.$/ {
+            name = $0
+            sub(/^-- Retrieving table structure for table /, "", name)
+            sub(/\.\.\.$/, "", name)
+            printf "Dumping table %d of %d: %s\n", ++n, total, name
+            fflush()
+            next
+        }
+        /^-- / { next }
+        { print; fflush() }'
+}
+
+TABLES=$(sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '${DATABASE//\'/\'\'}'")
+
 dump() {
+    # mysqldump's stdout (the SQL) goes on through fd 3; its stderr goes through progress.
     # shellcheck disable=SC2086 # options are a word-split list
-    mysql_dump $MYSQLDUMP_BACKUP_OPTIONS "$DATABASE" |
+    { mysql_dump --verbose $MYSQLDUMP_BACKUP_OPTIONS "$DATABASE" 2>&1 >&3 3>&- |
+          progress "$TABLES" >&2 3>&-; } 3>&1 |
         if $STRIP_DEFINERS; then strip_definers; else cat; fi
 }
 

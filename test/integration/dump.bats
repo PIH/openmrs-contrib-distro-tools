@@ -82,6 +82,21 @@ initialize_from() { # <dump>
     assert_equal "$(stat -c %u backup.sql.7z)" "$(id -u)"
 }
 
+@test "names each table as it dumps it, n of N, and nothing else of mysqldump's verbose output" {
+    run dump out.sql.gz
+    assert_success
+    assert_line --regexp '^Dumping table 1 of [0-9]+: audit$'
+    assert_line --regexp '^Dumping table [0-9]+ of [0-9]+: marker$'
+    refute_output --partial -- '-- '
+}
+
+@test "mysqldump's own errors still show" {
+    run dump out.sql --database=no_such_db
+    assert_failure
+    assert_output --partial "Unknown database 'no_such_db'"
+    assert [ ! -e out.sql ]
+}
+
 @test "MYSQL_PASSWORD and ARCHIVE_PASSWORD never appear in a docker command line" {
     record_docker_argv
     run env MYSQL_PASSWORD=s3cret-mysql-pw ARCHIVE_PASSWORD=s3cret-dump-pw \
