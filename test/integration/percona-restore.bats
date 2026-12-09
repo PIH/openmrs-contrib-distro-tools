@@ -2,13 +2,15 @@
 # initialize --from a directory with an openmrs-db.percona entry restores a Percona/xtrabackup backup in containers: from a
 # .7z like the legacy nightly percona.7z (which backup-percona --output=<.7z> also writes), a
 # directory-wrapped .tar.gz, or an unprepared directory. backup-percona --host backs up a MySQL that
-# isn't in a container.
+# isn't in a container. MySQL 8.4 goes through XtraBackup 8.4, 5.6 through 2.4, and a backup from
+# one is refused for an instance of the other before any volume is made.
 
 load ../helpers
 
 setup_file() {
-    export SRC_DB="$(file_res src)"
+    export SRC_DB="$(file_res src)" SRC_DB_84="$(file_res src84)"
     start_source_db "$SRC_DB"
+    start_source_db "$SRC_DB_84" mysql:8.4
 }
 teardown_file() { common_teardown_file; }
 
@@ -19,22 +21,26 @@ teardown() {
 }
 
 percona_backup() { # <output> [args...]
-    local out=$1; shift
-    MYSQL_PASSWORD=openmrs "$UTILS/backup-percona.sh" --container="$SRC_DB" --volume="$SRC_DB-data" --output="$out" "$@"
+    percona_backup_of "$SRC_DB" "$@"
 }
 
-# Initializes a new instance from the backup <path>, a directory or an archive.
-restore_percona() { # <path>
+percona_backup_of() { # <source container> <output> [args...]
+    local src=$1 out=$2; shift 2
+    MYSQL_PASSWORD=openmrs "$UTILS/backup-percona.sh" --container="$src" --volume="$src-data" --output="$out" "$@"
+}
+
+# Initializes a new instance from the backup <path>, a directory or an archive; create_instance_84
+# for an 8.4 instance.
+restore_percona() { # <path> [create command]
     local entry=openmrs-db.percona
     case $1 in
         *.tar.gz) entry=$entry.tar.gz ;;
         *.*) entry=$entry.${1##*.} ;;
     esac
     NAME="$(instance)"
-    create_instance "$NAME" --services=openmrs-db
+    "${2:-create_instance}" "$NAME" --services=openmrs-db
     run_initialize "$NAME" --from "$(from_folder "$entry" "$1")"
 }
-
 in_7z() { # <archive> <password> <7z args...>
     local archive=$1 pw=$2; shift 2
     docker run --rm -v "$(cd "$(dirname "$archive")" && pwd):/w" "$P7ZIP_IMAGE" 7z "$@" -p"$pw" "/w/$(basename "$archive")"
@@ -115,4 +121,74 @@ in_7z() { # <archive> <password> <7z args...>
     assert_success
     run db_marker_in_volume "${NAME}_db-data"
     assert_output 7
+}
+
+# --- MySQL 8.4 -------------------------------------------------------------------------------------
+
+@test "an 8.4 server's backup-percona .7z restores into a new 8.4 instance, fingerprinting the same" {
+    local before="$BATS_TEST_TMPDIR/before.txt" after="$BATS_TEST_TMPDIR/after.txt"
+    MYSQL_PASSWORD=openmrs "$UTILS/fingerprint.sh" --container="$SRC_DB_84" --output="$before"
+    ARCHIVE_PASSWORD=pw run percona_backup_of "$SRC_DB_84" backup.7z
+    assert_success
+    # the same layout as 5.6's: prepared, flat
+    run in_7z backup.7z pw l -ba -slt
+    assert_line 'Path = xtrabackup_checkpoints'
+    refute_line --regexp '^Path = .*/xtrabackup_checkpoints$'
+    ARCHIVE_PASSWORD=pw restore_percona backup.7z create_instance_84
+    assert_success
+    refute_output --partial "Preparing the backup"
+    "$BIN/openmrs-docker" "$NAME" summary --output="$after" >/dev/null 2>&1
+    run fingerprint_section "$before" rows
+    assert_output "$(fingerprint_section "$after" rows)"
+    assert_output --partial 'openmrs.marker 1'
+    run fingerprint_section "$before" objects
+    assert_output "$(fingerprint_section "$after" objects)"
+    run docker volume inspect "${NAME}_percona-staging"
+    assert_failure
+}
+
+@test "backup-percona refuses --databases for an 8.4 server, before making its output" {
+    run percona_backup_of "$SRC_DB_84" part --databases=openmrs
+    assert_failure
+    assert_output --partial "--databases isn't for MySQL 8.4"
+    assert [ ! -e part ]
+}
+
+@test "an unprepared 8.4 backup directory is prepared with XtraBackup 8.4" {
+    mkdir raw
+    docker run --rm -u 0 --network "container:$SRC_DB_84" -v "$SRC_DB_84-data:/var/lib/mysql:ro" \
+        -v "$BATS_TEST_TMPDIR/raw:/backup" "$PERCONA_IMAGE_84" \
+        xtrabackup --backup --user=root --password=openmrs --host=127.0.0.1 --target-dir=/backup/b >/dev/null 2>&1
+    run docker run --rm -v "$BATS_TEST_TMPDIR/raw:/r:ro" alpine:3.21 grep -c 'backup_type = full-backuped' /r/b/xtrabackup_checkpoints
+    assert_output 1
+    restore_percona raw/b create_instance_84
+    assert_success
+    assert_output --partial "Preparing the backup"
+    "$BIN/openmrs-docker" "$NAME" start >/dev/null 2>&1
+    wait_for_mysql "$NAME-openmrs-db" root openmrs
+    run mysql_exec "$NAME-openmrs-db" openmrs 'SELECT @@version LIKE "8.4%", id FROM openmrs.marker'
+    assert_output $'1\t1'
+}
+
+@test "a 5.6 backup is refused for an 8.4 instance before any volume is made" {
+    ARCHIVE_PASSWORD=pw percona_backup backup.7z >/dev/null 2>&1
+    local since
+    since=$(date +%s)
+    ARCHIVE_PASSWORD=pw restore_percona backup.7z create_instance_84
+    assert_failure
+    assert_output --partial 'percona backup is from MySQL 5.6, instance runs 8.4'
+    run volumes_created_since "$since" "$NAME"
+    assert_output ''
+}
+
+@test "an 8.4 backup is refused for a 5.6 instance before any volume is made" {
+    percona_backup_of "$SRC_DB_84" site-percona >/dev/null 2>&1
+    tar czf site-percona.tar.gz site-percona
+    local since
+    since=$(date +%s)
+    restore_percona site-percona.tar.gz
+    assert_failure
+    assert_output --partial 'percona backup is from MySQL 8.4, instance runs 5.6'
+    run volumes_created_since "$since" "$NAME"
+    assert_output ''
 }

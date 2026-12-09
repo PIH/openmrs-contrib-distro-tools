@@ -113,6 +113,16 @@ class ChooseTest(InitializeTest):
                          {"P7ZIP_IMAGE", "ARCHIVE_PASSWORD", "DB_RESTORE_NAME", "OWNER", "MAPPED"})
 
 
+class ToolImagesTest(InitializeTest):
+    def test_every_image_variable_is_read_including_a_versioned_one(self):
+        write(self.tools / "utils" / "lib" / "images.sh",
+              "# PERCONA_IMAGE=commented\nALPINE_IMAGE=alpine:3.21\nPERCONA_IMAGE=p:2.4\n"
+              "PERCONA_IMAGE_84=percona/percona-xtrabackup:8.4\nNOT_AN_IMAGE_NAME=x\n")
+        self.assertEqual(initialize.tool_images(self.inst), {
+            "ALPINE_IMAGE": "alpine:3.21", "PERCONA_IMAGE": "p:2.4",
+            "PERCONA_IMAGE_84": "percona/percona-xtrabackup:8.4"})
+
+
 class FromDirectoryTest(InitializeTest):
     def test_the_launchers_resolved_directory_is_used(self):
         folder = self.root / "elsewhere"

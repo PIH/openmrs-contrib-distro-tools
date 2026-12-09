@@ -72,7 +72,8 @@ What has to agree before restoring:
   the image's Liquibase changes on the restored database, so a newer image upgrades the copy (a
   rehearsal of that upgrade, too). An older one can't run on it.
 - **The database image**, for a physical backup (`percona`, `datadir`): the source's MySQL version
-  (`OPENMRS_DB_IMAGE_TAG`). A dump restores into any version that can import it. The source's
+  (`OPENMRS_DB_IMAGE_TAG`; `initialize` refuses a Percona backup from another, and doesn't check a
+  data directory). A dump restores into any version that can import it. The source's
   `OPENMRS_DB_OPT_*` settings (`grep -E '^OPENMRS_DB_(IMAGE_|OPT_)' openmrs-db.env` on the source:
   no secrets) avoid differences such as character sets and `innodb_buffer_pool_size`.
 - **Other databases in the dump.** A run's `openmrs-db.sql.7z` includes the source's

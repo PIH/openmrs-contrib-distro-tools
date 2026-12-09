@@ -67,7 +67,8 @@ Each service's restore steps are compose overlays in `services/<svc>/restore/`, 
 instance's files for this one run: `initialize` brings up the containers they name, waits for each
 with a healthcheck (the database) to turn healthy and for the others to exit, brings everything
 down, and removes the staging volumes the overlays declare. A restored service may also have
-`restore/prepare`, run first, whose `KEY=value` output is used for that run only (`openmrs`'s finds
+`restore/prepare`, run first, whose `KEY=value` output is used for that run only (`openmrs-db`'s
+checks a Percona backup's MySQL version and picks its XtraBackup; `openmrs`'s finds
 the owner for `openmrs-data`), and `restore/finish`, run once the restore has worked. It creates the
 instance's volumes that don't exist yet (labelled `pihx.instance=<name>`, as `start` would). If
 anything fails, it removes the containers and every volume it made in that run, and only those, and undoes what a `finish` wrote to the instance's env files. A database that doesn't become healthy (e.g. a dump it can't import) leaves its whole log in `<instance dir>/initialize-<service>.log`, readable by its owner only: not printed, since a database's errors can quote rows. Archives are extracted by
@@ -106,10 +107,26 @@ ARCHIVE_PASSWORD=<password> pihx <name> initialize --from run
 An `openmrs-db.percona` entry is a Percona/xtrabackup backup as it is. In a temporary
 `percona-staging` volume, `initialize` extracts the archive (or copies the directory), unwrapping a
 single top-level directory, so both a flat legacy `percona.7z` and an archive holding one
-`<name>-percona/` directory work. It then runs `innobackupex --apply-log` if the backup isn't prepared
-yet (legacy nightly backups are), copies it into `db-data` with `--copy-back`, and removes the
-staging volume. Nothing unencrypted is written to the host, and it needs about twice the database's
-size on Docker's volumes. Anything without an `xtrabackup_checkpoints` file is refused.
+`<name>-percona/` directory work. It then prepares the backup if it isn't prepared yet (legacy
+nightly backups are), copies it into `db-data` with `--copy-back`, and removes the staging volume.
+Nothing unencrypted is written to the host, and it needs about twice the database's size on Docker's
+volumes. Anything without an `xtrabackup_checkpoints` file is refused.
+
+The XtraBackup is the one for the backup's MySQL version, the `server_version` its
+`xtrabackup_info` records: 2.4 (`innobackupex`, `PERCONA_IMAGE`) for MySQL 5.6, and 8.4
+(`xtrabackup`, `PERCONA_IMAGE_84`) for 8.4. Neither reads the other's data directories, and a server
+can't start on a data directory from another major version, so before any volume is created,
+`openmrs-db`'s `restore/prepare` compares that version with the one the instance's image runs
+(`mysqld --version`) and refuses a mismatch:
+
+```
+error: percona backup is from MySQL 5.6, instance runs 8.4
+```
+
+To move a 5.6 database to 8.4, restore a dump instead ([From MySQL 5.6 to 8.4](#from-mysql-56-to-84)).
+A backup without an `xtrabackup_info` (from an XtraBackup older than 2.2) is taken for 5.6's. Reading
+the version means reading the archive once before the restore does, which for a large `.tar.gz` (read
+to its end) takes a while.
 
 ```bash
 mkdir run && ln -s /path/to/percona.7z run/openmrs-db.percona.7z
@@ -117,7 +134,8 @@ ARCHIVE_PASSWORD=<password> pihx <name> initialize --from run
 ```
 
 To turn a Percona backup into a plain data directory by hand instead (e.g. to inspect it first), use
-the [utilities](utilities.md):
+the [utilities](utilities.md). `convert-percona-backup` picks the XtraBackup the same way, but an
+`openmrs-db.datadir` entry isn't checked against the instance's version: match it yourself.
 
 ```bash
 BACKUP_DIR=$(openmrs-utils extract-archive --path=/path/to/backup.7z --output-dir=./backup)

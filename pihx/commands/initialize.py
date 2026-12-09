@@ -223,10 +223,10 @@ def list_volumes(env, *filters):
 
 
 def tool_images(inst):
-    """The images utils/lib/images.sh names (ALPINE_IMAGE, P7ZIP_IMAGE, PERCONA_IMAGE, ...), which
-    the overlays run their tools in."""
+    """The images utils/lib/images.sh names (ALPINE_IMAGE, P7ZIP_IMAGE, PERCONA_IMAGE_84, ...: *_IMAGE,
+    or *_IMAGE_<digits> for a version of a tool), which the overlays run their tools in."""
     text = (inst.tools / "utils" / "lib" / "images.sh").read_text()
-    return dict(re.findall(r"^([A-Z][A-Z0-9_]*_IMAGE)=(\S+)", text, re.MULTILINE))
+    return dict(re.findall(r"^([A-Z][A-Z0-9_]*_IMAGE(?:_[0-9]+)?)=(\S+)", text, re.MULTILINE))
 
 
 def _bind(path, target):

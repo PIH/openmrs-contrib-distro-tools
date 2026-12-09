@@ -208,11 +208,6 @@ initialize_from() { # <dump>
 
 # --- MySQL 5.6 to 8.4 ------------------------------------------------------------------------------
 
-# One section of a fingerprint (e.g. rows), without its header.
-fingerprint_section() { # <file> <section>
-    awk -v want="[$2]" '/^\[/ { on = ($0 == want); next } on' "$1"
-}
-
 @test "a MySQL 5.6 dump restores into an 8.4 instance: zero date, function, view and trigger" {
     local src set_file="$REPO_ROOT/services/openmrs-db/mysql-8.4.env"
     src="$(res src56)"
