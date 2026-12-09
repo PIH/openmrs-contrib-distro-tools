@@ -747,6 +747,18 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
                     self.assertIn(f"{self.archives()[-1]}/", err)
                     self.assertIn("RESTORE.txt", err)
 
+    def test_a_failed_re_run_names_the_archive_of_the_first_run(self):
+        # The marker already holds an earlier run's archive; this run makes none (--no-archive).
+        instance.write_incomplete_marker(self.inst, "/home/x/kz.replaced-first", ["kz_db-data"])
+        write(self.tools / "services" / "db" / "restore" / "finish", "")
+        self.hooks["finish"] = lambda: done(returncode=1)
+        status, out, err = self.replace("kz", "replace", args=["--no-archive"])
+        self.assertEqual(status, 1)
+        self.assertIn("/home/x/kz.replaced-first/", err)
+        self.assertNotIn("your own backup", err)
+        self.assertEqual(instance.read_incomplete_marker(self.inst).archive,
+                         "/home/x/kz.replaced-first")
+
     def test_partial_removal_names_what_is_left_and_keeps_the_marker(self):
         self.volumes["kz_db-init"] = {"com.docker.compose.project": "kz"}
         real = self.fake_docker

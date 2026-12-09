@@ -216,8 +216,11 @@ what it made.
   is no `--force`.
 - **The marker.** Just before the removal it writes `.initialize-incomplete` in the instance
   directory, naming the archive, the time, the volumes it removes (not the staging ones) and the
-  source (`--from <dir>` or `--from-image <image>`). A re-run that writes it again keeps the
-  volumes the earlier one names, and its archive if the re-run makes none. While it exists,
+  source (`--from <dir>` or `--from-image <image>`; a value with a newline is refused). It is
+  written whole to a temporary file and renamed, so a failed write leaves the earlier marker. A
+  re-run that writes it again keeps the volumes the earlier one names and its archive, the one
+  holding what the first run removed; an archive the re-run makes is named after it, and the
+  failure and refusal messages name them all. While it exists,
   `initialize` (with `--replace` or without) refuses, before anything is created, a source whose
   restore doesn't write every volume it names: the run would create the others empty and clear
   the marker. A marker without the list (from an older pihx) is refused the same way, since no

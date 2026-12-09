@@ -240,6 +240,9 @@ def _parse_args(name, args):
         i += 1
     if len(sources) != 1 or not sources[0][1]:
         raise CliError(USAGE.replace("<instance>", name), status=2)
+    if "\n" in sources[0][1]:
+        # The marker keeps the source on one line.
+        raise CliError(f"{sources[0][0]}: the value can't contain a newline", status=2)
     if pull and sources[0][0] != "--from-image":
         raise CliError(f"--pull is for --from-image ({USAGE})", status=2)
     if (archive_to is not None or no_archive) and not replace:

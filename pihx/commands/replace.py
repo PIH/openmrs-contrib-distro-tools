@@ -450,6 +450,15 @@ def _print_list(inst, restore, rset, options, dest, running, staging_kb):
     print(ENV_WARNING)
 
 
+def _kept_in(inst, archive):
+    """The archive directories the marker names (an earlier run's too: it holds what that run
+    removed), or just <archive> (None: no archive) if it names none."""
+    marker = instance_module.read_incomplete_marker(inst)
+    if marker is not None and marker.archives:
+        return marker.archives
+    return [] if archive is None else [str(archive)]
+
+
 def _removal_state(inst, compose, doomed, rset, dest):
     """After the marker is written and the removal has begun: what was removed and what is left,
     where the removed volumes are kept, and what the marker means."""
@@ -459,9 +468,11 @@ def _removal_state(inst, compose, doomed, rset, dest):
         state = f"Removed: {removed}; left: {', '.join(left) or 'none'}."
     except Exception:
         state = "Which of them were removed couldn't be told ('docker volume ls')."
-    if dest is not None:
-        where = (f"The archive in {dest.path}/ holds all of {', '.join(rset.replace)}; a "
-                 "re-run archives only what is left, so pass --no-archive then.")
+    kept = _kept_in(inst, dest.path if dest is not None else None)
+    if kept:
+        where = (f"The archive in {instance_module.archive_dirs(kept)} holds the removed volumes "
+                 f"({', '.join(rset.replace)} among them); a re-run archives only what is left, "
+                 "so pass --no-archive then.")
     else:
         where = "No archive was made: the way back is your own backup."
     return f"{state} {where} {incomplete(inst)}"
@@ -623,9 +634,10 @@ def incomplete(inst):
 def after_removal(inst, rset, archive):
     """For a failure after the removal: what is gone and where it is kept (<archive>, or None)."""
     gone = ", ".join(rset.replace + rset.staging)
-    if archive is not None:
-        where = (f"The replaced volumes are in {archive}/, whose {archive_module.RESTORE_FILE} "
-                 "says how to put them back.")
+    kept = _kept_in(inst, archive)
+    if kept:
+        where = (f"The replaced volumes are in {instance_module.archive_dirs(kept)}, whose "
+                 f"{archive_module.RESTORE_FILE} says how to put them back.")
     else:
         where = "They weren't archived: the way back is your own backup."
     return f"--replace removed {gone}, and they aren't restored. {where} {incomplete(inst)} " \

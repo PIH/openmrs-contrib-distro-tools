@@ -660,6 +660,15 @@ class ParseArgsTest(unittest.TestCase):
         self.refused("--from", "d", "--force")
         self.refused("--from", "d", "--replace", "--archive-to")
 
+    def test_a_source_with_a_newline_is_refused_with_a_plain_error(self):
+        # The marker is one key=value per line: a newline would split the source.
+        for option in ("--from", "--from-image"):
+            for argv in ([option, "a\nvolumes="], [f"{option}=a\nb"]):
+                with self.subTest(argv=argv):
+                    with self.assertRaises(CliError) as raised:
+                        self.parse(*argv, "--replace")
+                    self.assertIn("newline", str(raised.exception))
+
 
 # InitializeCommandTest's own tests run there, not again here.
 for _name in [n for n in vars(InitializeCommandTest) if n.startswith("test_")]:

@@ -167,6 +167,46 @@ class IncompleteMarkerTest(TempDirTest):
         self.assertEqual(marker.archive, "/home/x/kz.replaced-1")
         self.assertEqual(marker.source, "--from-image seed:1")
 
+    def test_a_rewrite_keeps_the_first_archive_and_adds_the_later_one(self):
+        instance.write_incomplete_marker(self.kz, "/home/x/kz.replaced-1", ["kz_db-data"])
+        instance.write_incomplete_marker(self.kz, "/home/x/kz.replaced-2", ["kz_app-data"])
+        marker = instance.read_incomplete_marker(self.kz)
+        self.assertEqual(marker.archive, "/home/x/kz.replaced-1")
+        self.assertEqual(marker.archives, ["/home/x/kz.replaced-1", "/home/x/kz.replaced-2"])
+        with self.assertRaises(instance.InstanceError) as raised:
+            instance.refuse_if_incomplete(self.kz, "start")
+        self.assertIn("/home/x/kz.replaced-1/", str(raised.exception))
+        self.assertIn("/home/x/kz.replaced-2/", str(raised.exception))
+
+    def test_an_archive_after_an_unarchived_run_is_the_first(self):
+        instance.write_incomplete_marker(self.kz, None, ["kz_db-data"])
+        instance.write_incomplete_marker(self.kz, "/home/x/kz.replaced-2", ["kz_app-data"])
+        marker = instance.read_incomplete_marker(self.kz)
+        self.assertEqual(marker.archives, ["/home/x/kz.replaced-2"])
+
+    def test_the_write_is_a_rename_and_leaves_no_temp_file(self):
+        instance.write_incomplete_marker(self.kz, None, ["kz_db-data"])
+        with mock.patch.object(instance.os, "replace", wraps=os.replace) as replaced:
+            instance.write_incomplete_marker(self.kz, None, ["kz_app-data"])
+        replaced.assert_called_once()
+        self.assertEqual(sorted(p.name for p in self.marker.parent.glob(".initialize-incomplete*")),
+                         [".initialize-incomplete"])
+        self.assertEqual(self.marker.stat().st_mode & 0o777, 0o600)
+
+    def test_a_failed_write_keeps_the_earlier_marker_and_cleans_up(self):
+        instance.write_incomplete_marker(self.kz, "/home/x/kz.replaced-1", ["kz_db-data"])
+        before = self.marker.read_text()
+        with mock.patch.object(instance.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                instance.write_incomplete_marker(self.kz, None, ["kz_app-data"])
+        self.assertEqual(self.marker.read_text(), before)
+        self.assertEqual(sorted(p.name for p in self.marker.parent.glob(".initialize-incomplete*")),
+                         [".initialize-incomplete"])
+
+    def test_a_leftover_temp_file_is_not_the_marker(self):
+        write(self.marker.parent / ".initialize-incomplete.tmp-1", "archive=none\nvolumes=kz_db-data\n")
+        self.assertIsNone(instance.read_incomplete_marker(self.kz))
+
     def test_an_older_marker_has_no_volume_list(self):
         self.assertIsNone(instance.read_incomplete_marker(self.kz))
         write(self.marker, "archive=none\ntime=2026-12-01T00:00:00Z\n")

@@ -6,6 +6,7 @@ import dataclasses
 import datetime
 import os
 import re
+import tempfile
 from pathlib import Path
 
 from pihx import compose, envfile, services as services_module
@@ -127,14 +128,20 @@ def home():
 
 @dataclasses.dataclass
 class IncompleteMarker:
-    """The marker's contents: <archive>, the directory holding what was removed, or "none";
-    <volumes>, the sorted names of the volumes removed and not yet restored, or None for a marker
-    an older pihx wrote, which doesn't say; <source>, the initialize option that names the source
-    (e.g. `--from /home/x/run`, shell-quoted), or None if it doesn't say."""
+    """The marker's contents: <archives>, the directories holding what was removed, oldest first
+    (empty if nothing was archived); <archive>, the first of them or "none" (the one holding what
+    the first run removed); <volumes>, the sorted names of the volumes removed and not yet
+    restored, or None for a marker an older pihx wrote, which doesn't say; <source>, the
+    initialize option that names the source (e.g. `--from /home/x/run`, shell-quoted), or None if
+    it doesn't say."""
     path: Path
-    archive: str
+    archives: list
     volumes: list
     source: str
+
+    @property
+    def archive(self):
+        return self.archives[0] if self.archives else "none"
 
 
 def read_incomplete_marker(inst):
@@ -145,14 +152,18 @@ def read_incomplete_marker(inst):
     except FileNotFoundError:
         return None
     fields = {}
+    archives = []
     for line in lines:
         key, sep, value = line.partition("=")
-        if sep:
+        if key == "archive" and sep:
+            if value and value != "none":
+                archives.append(value)
+        elif sep:
             fields[key] = value
     volumes = None
     if "volumes" in fields:
         volumes = sorted(v for v in fields["volumes"].split(",") if v)
-    return IncompleteMarker(path=path, archive=fields.get("archive") or "none", volumes=volumes,
+    return IncompleteMarker(path=path, archives=archives, volumes=volumes,
                             source=fields.get("source") or None)
 
 
@@ -163,20 +174,32 @@ def write_incomplete_marker(inst, archive, volumes=(), source=None):
     holding what was removed, or None if nothing was archived; <source>, the option naming the
     source (`--from <dir>` or `--from-image <image>`), for the command that finishes the job.
     Rewriting it (a re-run after a partial removal) keeps the volumes the earlier one records, which
-    are still missing, and its archive if this run made none: that one holds them."""
+    are still missing, and its archives, oldest first: the first holds what the first run removed,
+    and a later one what that run did. The file is written whole under another name and renamed, so
+    a failure leaves the earlier marker, never a half-written one."""
     old = read_incomplete_marker(inst)
     volumes = set(volumes)
+    archives = []
     if old is not None:
         volumes |= set(old.volumes or [])
-        if archive is None and old.archive != "none":
-            archive = old.archive
+        archives = list(old.archives)
+    if archive is not None:
+        archives.append(str(archive))
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    text = "".join(f"archive={a}\n" for a in archives) if archives else "archive=none\n"
+    text += f"time={now}\nvolumes={','.join(sorted(volumes))}\n"
+    if source:
+        text += f"source={source}\n"
     path = inst.dir / INCOMPLETE_MARKER
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as out:
-        out.write(f"archive={archive or 'none'}\ntime={now}\nvolumes={','.join(sorted(volumes))}\n")
-        if source:
-            out.write(f"source={source}\n")
+    # mkstemp makes the file 0600, as the marker should be.
+    fd, temp = tempfile.mkstemp(prefix=f"{INCOMPLETE_MARKER}.tmp-", dir=inst.dir)
+    try:
+        with os.fdopen(fd, "w") as out:
+            out.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
 
 
 def clear_incomplete_marker(inst):
@@ -192,17 +215,22 @@ def finish_command(inst):
     return f"pihx {inst.name} initialize {source} --replace"
 
 
+def archive_dirs(archives):
+    """<archives> as the messages name them: each with a trailing /, comma-separated."""
+    return ", ".join(f"{a}/" for a in archives)
+
+
 def refuse_if_incomplete(inst, command):
     """Raises InstanceError if the marker exists, naming <command> as what is refused. Call it
     inside the lock, before any Compose or docker call."""
     marker = read_incomplete_marker(inst)
     if marker is None:
         return
-    if marker.archive == "none":
+    if not marker.archives:
         where = "they weren't archived: use your own backup"
     else:
-        where = (f"the volumes it replaced are in {marker.archive}/, whose RESTORE.txt says how "
-                 "to put them back")
+        where = (f"the volumes it replaced are in {archive_dirs(marker.archives)}, whose "
+                 "RESTORE.txt says how to put them back")
     raise InstanceError(
         f"{inst.name}'s last initialize didn't finish: some of its volumes were removed and not "
         f"restored, so {command} would start it on missing or empty data. Finish it with "
