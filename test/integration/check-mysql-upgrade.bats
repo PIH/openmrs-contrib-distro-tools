@@ -68,14 +68,14 @@ check() { MYSQL_PASSWORD=openmrs "$UTILS/check-mysql-upgrade.sh" "$@"; }
     assert_success
     refute_output --partial Checking
     refute_output --partial took
-    local findings="$output"
+    assert_line $'zero_dates\t0\t-'
+    # Now stderr; assert_line reads lines, not output.
     output="$stderr"
+    lines=("${stderr_lines[@]}")
     assert_line 'Checking zero_dates...'
     assert_line --regexp '^zero_dates took ([0-9]+m)?[0-9]+s\.$'
     assert_line --regexp '^Checking invalid_utf8: it reads every utf8 text column, about [0-9]+ rows \(--skip-utf8 leaves it out\)\.\.\.$'
     assert_line --regexp '^disk took ([0-9]+m)?[0-9]+s\.$'
-    output="$findings"
-    assert_line $'zero_dates\t0\t-'
 }
 
 @test "--skip-utf8 leaves out invalid_utf8" {
