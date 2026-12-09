@@ -19,6 +19,11 @@ on:
         description: Smoke-test suite passed to execute-smoke-tests.sh, independent of pih_config (e.g. liberia, sierraleone, mexico, zlCentral)
         required: true
         type: string
+      db_image_tag:
+        description: Tag of the MySQL image for the openmrs-db service (e.g. 5.6 or 8.4). A tag starting with "8." also applies the server options in services/openmrs-db/mysql-8.4.env.
+        required: false
+        type: string
+        default: '5.6'
       seed_image_name:
         description: Full seed image name, without tag. Required -- with pih_config now a potentially multi-value chain, there's no reliable way to derive this automatically; pass the exact value the corresponding build-seeded-images.yml job produces.
         required: true
@@ -59,6 +64,17 @@ jobs:
           INSTANCE_NAME=$(echo "${{ inputs.instance_name }}" | tr '[:upper:]' '[:lower:]')
           echo "INSTANCE_NAME=$INSTANCE_NAME" >> $GITHUB_ENV
 
+      # An 8.x server needs the options in mysql-8.4.env (the one copy). Going into GITHUB_ENV, the create step
+      # captures them into the instance env like its other OPENMRS_DB_OPT_ settings.
+      - name: Add MySQL 8.4 server options
+        id: db-options
+        env:
+          DB_IMAGE_TAG: ${{ inputs.db_image_tag }}
+        run: |
+          case "$DB_IMAGE_TAG" in
+            8.*) grep '^OPENMRS_DB_OPT_' .openmrs-contrib-distro-tools/services/openmrs-db/mysql-8.4.env >> "$GITHUB_ENV" ;;
+          esac
+
       - name: Login to Docker Hub
         uses: docker/login-action@v4
         with:
@@ -69,6 +85,7 @@ jobs:
         env:
           OPENMRS_IMAGE_NAME: ${{ inputs.image_name }}
           OPENMRS_PIH_CONFIG: ${{ inputs.pih_config }}
+          OPENMRS_DB_IMAGE_TAG: ${{ inputs.db_image_tag }}
           # avoid OOM/swap-thrashing on the 7GB ubuntu-latest runner
           OPENMRS_DB_OPT_innodb_buffer_pool_size: 1G
         run: .openmrs-contrib-distro-tools/bin/openmrs-docker ${{ env.INSTANCE_NAME }} create
@@ -102,7 +119,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: smoke-test-results-${{ env.INSTANCE_NAME }}
+          # a suffix for a non-default tag, so two versions of one site in a caller's matrix don't collide
+          name: smoke-test-results-${{ env.INSTANCE_NAME }}${{ inputs.db_image_tag != '5.6' && format('-mysql{0}', inputs.db_image_tag) || '' }}
           path: |
             ${{ github.workspace }}/smoke-test-output
             ${{ github.workspace }}/smoke-test-screenshots
