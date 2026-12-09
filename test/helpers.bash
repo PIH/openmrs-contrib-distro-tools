@@ -344,6 +344,12 @@ run_destroy() { # <bin/pihx or bin/openmrs-docker> <name>
     run bash -c 'printf "%s\ndelete\n" "$2" | "$1" "$2" destroy' _ "$1" "$2"
 }
 
+# Runs `<command> <name> initialize <args> --replace` via bats `run`, typing <answers> (one line per
+# prompt, e.g. "$NAME"$'\nreplace'), capped as run_initialize is.
+run_replace() { # <bin/pihx or bin/openmrs-docker> <name> <answers> <initialize args...>
+    run bash -c 'printf "%s\n" "$3" | timeout 300 "$1" "$2" initialize "${@:4}" --replace' _ "$@"
+}
+
 # A tiny, valid logical dump (plain SQL), for tests that need initialize to have a db source but
 # aren't testing the database itself.
 write_tiny_dump() { # <path>
