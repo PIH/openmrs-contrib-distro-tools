@@ -97,3 +97,22 @@ preflight() { MYSQL_PASSWORD=openmrs "$UTILS/mysql-upgrade-preflight.sh" "$@"; }
     assert_failure
     assert_output --partial 'no database nope'
 }
+
+@test "a check whose query fails prints ERROR, with no server message, and the others still run" {
+    local db
+    db="$(res broken)"
+    start_source_db "$db"
+    # A MyISAM table whose data file is gone: counting its dates fails, and the server's message
+    # would name the file.
+    mysql_exec "$db" openmrs "CREATE TABLE openmrs.lost_visits (id INT, visit_date DATE) ENGINE=MyISAM;
+        FLUSH TABLES;"
+    docker exec "$db" rm /var/lib/mysql/openmrs/lost_visits.MYD
+    run preflight --container="$db"
+    assert_success
+    assert_line $'zero_dates\tERROR\t-'
+    assert_line $'non_innodb_tables\t1\tlost_visits MyISAM'
+    assert_line --regexp $'^disk\t0\t'
+    refute_output --partial lost_visits.MYD
+    refute_output --partial 'ERROR 1'
+    refute_output --partial "Can't find"
+}

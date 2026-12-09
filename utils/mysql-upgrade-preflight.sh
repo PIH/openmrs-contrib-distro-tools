@@ -32,8 +32,12 @@
 #   disk               count: MB short of three times the database's size, free at Docker's root
 #                      (0 if enough). Detail: free_mb=<n> needed_mb=<n> database_mb=<n>
 #
+# A check whose queries fail (a table the user can't read, a damaged table) prints
+# <check><TAB>ERROR<TAB>- instead, with no message from the server (it can quote data), and the
+# run goes on: the findings of the other checks stand, and that check needs another look.
+#
 # Exit 0 whenever the run completes, findings or not; non-zero for a usage error or a server it
-# can't reach. Works against an 8.4 server too (the findings are then 0).
+# can't reach (an ERROR line is not one). Works against an 8.4 server too (the findings are then 0).
 set -euo pipefail
 # shellcheck source=lib/common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -62,6 +66,7 @@ RESERVED_WORDS="ARRAY CUBE CUME_DIST DENSE_RANK EMPTY EXCEPT FIRST_VALUE FUNCTIO
     INTERSECT JSON_TABLE LAG LAST_VALUE LATERAL LEAD MANUAL MEMBER NTH_VALUE NTILE OF OVER PARALLEL
     PERCENT_RANK QUALIFY RANK RECURSIVE ROW ROWS ROW_NUMBER SYSTEM TABLESAMPLE WINDOW"
 
+# Both quotings assume ordinary names: no backslash, "&", tab or newline.
 ident() { printf '`%s`' "${1//\`/\`\`}"; }   # a quoted SQL identifier
 literal() { printf "'%s'" "${1//\'/\'\'}"; } # a quoted SQL string (backslash-free names only)
 
@@ -70,6 +75,7 @@ literal() { printf "'%s'" "${1//\'/\'\'}"; } # a quoted SQL string (backslash-fr
 report() { # <check>
     local check=$1 line found=false
     while IFS= read -r line; do
+        [ -n "$line" ] || continue
         printf '%s\t%s\n' "$check" "$line"
         found=true
     done
@@ -99,44 +105,62 @@ columns_of_type() { # <'type', 'type'...> [extra condition]
 }
 
 sql "SELECT 1" > /dev/null 2>&1 || die "can't connect to $MYSQL_SOURCE as $DB_USER (is MYSQL_PASSWORD right?)"
-[ -n "$(sql "SELECT 1 FROM information_schema.schemata WHERE schema_name = $(literal "$DATABASE")")" ] ||
+[ -n "$(sql "SELECT 1 FROM information_schema.schemata WHERE schema_name = $(literal "$DATABASE")" 2>/dev/null)" ] ||
     die "no database $DATABASE on $MYSQL_SOURCE"
-note "Checking $DATABASE on $MYSQL_SOURCE (MySQL $(sql 'SELECT VERSION()'))."
+note "Checking $DATABASE on $MYSQL_SOURCE (MySQL $(sql 'SELECT VERSION()' 2>/dev/null))."
 
 DB_LIT=$(literal "$DATABASE")
 
-columns_of_type "'date', 'datetime', 'timestamp'" |
-    count_per_column "COL IS NOT NULL AND (MONTH(COL) = 0 OR DAY(COL) = 0)" | report zero_dates
+# Runs the function <check> (named for its check), which prints "<count><TAB><detail>" lines, and
+# reports them. If it fails, prints "<check><TAB>ERROR<TAB>-" and goes on with the next check. The
+# server's own message is never shown: it can quote a name or value from the data. A check function
+# has to return non-zero itself when a query fails, as `set -e` doesn't apply inside the `if`.
+run_check() { # <check>
+    local check=$1 out
+    if out=$("$check" 2>/dev/null); then
+        report "$check" <<< "$out"
+    else
+        printf '%s\tERROR\t-\n' "$check"
+    fi
+}
 
-sql "SELECT 1, CONCAT(table_name, ' ', engine) FROM information_schema.tables
-     WHERE table_schema = $DB_LIT AND table_type = 'BASE TABLE' AND engine <> 'InnoDB'
-     ORDER BY table_name" | report non_innodb_tables
+zero_dates() {
+    columns_of_type "'date', 'datetime', 'timestamp'" |
+        count_per_column "COL IS NOT NULL AND (MONTH(COL) = 0 OR DAY(COL) = 0)"
+}
 
-sql "SELECT COUNT(*), definer FROM (
-         SELECT definer FROM information_schema.views WHERE table_schema = $DB_LIT
-         UNION ALL SELECT definer FROM information_schema.routines WHERE routine_schema = $DB_LIT
-         UNION ALL SELECT definer FROM information_schema.triggers WHERE trigger_schema = $DB_LIT
-         UNION ALL SELECT definer FROM information_schema.events WHERE event_schema = $DB_LIT) o
-     GROUP BY definer ORDER BY definer" | report definers
+non_innodb_tables() {
+    sql "SELECT 1, CONCAT(table_name, ' ', engine) FROM information_schema.tables
+         WHERE table_schema = $DB_LIT AND table_type = 'BASE TABLE' AND engine <> 'InnoDB'
+         ORDER BY table_name"
+}
+
+definers() {
+    sql "SELECT COUNT(*), definer FROM (
+             SELECT definer FROM information_schema.views WHERE table_schema = $DB_LIT
+             UNION ALL SELECT definer FROM information_schema.routines WHERE routine_schema = $DB_LIT
+             UNION ALL SELECT definer FROM information_schema.triggers WHERE trigger_schema = $DB_LIT
+             UNION ALL SELECT definer FROM information_schema.events WHERE event_schema = $DB_LIT) o
+         GROUP BY definer ORDER BY definer"
+}
 
 broken_views() {
-    local view
+    local views view
+    views=$(sql "SELECT table_name FROM information_schema.views WHERE table_schema = $DB_LIT ORDER BY table_name") || return 1
     while IFS= read -r view; do
         [ -n "$view" ] || continue
         sql "SELECT 1 FROM $(ident "$DATABASE").$(ident "$view") LIMIT 0" > /dev/null 2>&1 || printf '1\t%s\n' "$view"
-    done < <(sql "SELECT table_name FROM information_schema.views WHERE table_schema = $DB_LIT ORDER BY table_name")
+    done <<< "$views"
 }
-broken_views | report broken_views
 
-if $SKIP_UTF8; then
-    note "Skipping invalid_utf8 (--skip-utf8)."
-else
+invalid_utf8() {
     # The stored bytes, converted as if UTF-8 and back: anything that isn't valid UTF-8 is replaced
-    # in the conversion, so the two differ.
+    # in the conversion (with '?' under the sql_mode '' set here, or NULL), so the two differ.
     columns_of_type "'char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext'" \
         "AND c.character_set_name IN ('utf8', 'utf8mb3')" |
-        count_per_column "CAST(COL AS BINARY) <> CAST(CONVERT(CAST(COL AS BINARY) USING utf8mb3) AS BINARY)" | report invalid_utf8
-fi
+        count_per_column "COL IS NOT NULL AND (CONVERT(CAST(COL AS BINARY) USING utf8mb3) IS NULL
+            OR CAST(COL AS BINARY) <> CAST(CONVERT(CAST(COL AS BINARY) USING utf8mb3) AS BINARY))"
+}
 
 reserved_names() {
     local in_list="" word
@@ -154,7 +178,6 @@ reserved_names() {
          WHERE UPPER(IF(kind = 'column', SUBSTRING_INDEX(name, '.', -1), name)) IN ($in_list)
          ORDER BY kind, name"
 }
-reserved_names | report reserved_names
 
 # Free space where Docker keeps its data (its root directory, from a container that mounts it, so
 # the host needs no tools); where Docker won't let a container mount it (Docker Desktop), where it
@@ -165,10 +188,22 @@ disk() {
     free_mb=
     [ -z "$root" ] || free_mb=$(docker run --rm -v "$root:/r:ro" "$ALPINE_IMAGE" df -Pm /r 2>/dev/null | awk 'NR == 2 { print $4 }') || true
     [ -n "$free_mb" ] || free_mb=$(docker run --rm -v /v "$ALPINE_IMAGE" df -Pm /v | awk 'NR == 2 { print $4 }')
+    [ -n "$free_mb" ] || return 1
     database_mb=$(sql "SELECT CEILING(IFNULL(SUM(data_length + index_length), 0) / 1048576) FROM information_schema.tables
-                       WHERE table_schema = $DB_LIT")
+                       WHERE table_schema = $DB_LIT") || return 1
     needed_mb=$((database_mb * 3))
     short_mb=$((needed_mb > free_mb ? needed_mb - free_mb : 0))
     printf '%s\tfree_mb=%s needed_mb=%s database_mb=%s\n' "$short_mb" "$free_mb" "$needed_mb" "$database_mb"
 }
-disk | report disk
+
+run_check zero_dates
+run_check non_innodb_tables
+run_check definers
+run_check broken_views
+if $SKIP_UTF8; then
+    note "Skipping invalid_utf8 (--skip-utf8)."
+else
+    run_check invalid_utf8
+fi
+run_check reserved_names
+run_check disk
