@@ -68,6 +68,14 @@ def stop(inst, compose):
                            f"{_stderr(removed)}")
 
 
+def graceful_stop(inst, compose, timeout=300):
+    """Stops the instance's containers with <timeout> seconds to finish (a database killed after
+    Compose's default 10 s may need recovery), then stop(). A failed or empty stop is not an error
+    here: stop() removes whatever is left, and says so if it can't."""
+    compose.run("--profile", "*", "stop", "-t", str(timeout), check=False)
+    stop(inst, compose)
+
+
 def remove_volumes(compose, names):
     """Removes <names>; an error naming those still there."""
     if not names:
