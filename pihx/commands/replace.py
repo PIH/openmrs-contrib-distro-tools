@@ -351,6 +351,10 @@ def last_images(inst, env, volumes):
 ENV_WARNING = ("Its env files are as you left them, which may already hold settings for the new "
                "source (e.g. a new image tag). Put back the ones the current volumes were made "
                "with before you start it.")
+# The listing's version, before anything happens: what backing out at a prompt leaves.
+BACK_OUT_NOTE = ("If you stop here, its volumes stay as they are, but its env files may already hold "
+                 "the new source's settings (e.g. a new image tag): put back the old ones before you "
+                 "start it.")
 
 
 @dataclasses.dataclass
@@ -447,7 +451,7 @@ def _print_list(inst, restore, rset, options, dest, running, staging_kb):
         print("No archive: nothing it replaces, only an earlier failed run's staging volumes.")
     if options.seed_image:
         print(f"The source is the seed image {options.seed_image} (its /seed directory).")
-    print(ENV_WARNING)
+    print(BACK_OUT_NOTE)
 
 
 def _kept_in(inst, archive):
@@ -519,11 +523,11 @@ def run(inst, restore, rset, options):
 
     try:
         if dest is not None:
-            answer = destroy_module.ask(f"Type the instance's name ({name}) to stop it and "
-                                        "archive the volumes it replaces: ")
+            answer = destroy_module.ask(f"Type the instance's name ({name}) to go on (next: it "
+                                        "stops the instance and archives the volumes it replaces): ")
         else:
-            answer = destroy_module.ask(f"Type the instance's name ({name}) to stop it (no "
-                                        "archive is made): ")
+            answer = destroy_module.ask(f"Type the instance's name ({name}) to go on (next: it "
+                                        "stops the instance; no archive is made): ")
         if answer != name:
             raise CliError(f"initialize --replace stopped: nothing was changed. {ENV_WARNING}")
 

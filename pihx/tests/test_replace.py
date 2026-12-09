@@ -685,6 +685,22 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
         self.assertIn("weren't archived", out)
         self.assertEqual(self.removed_volumes(), [["kz_db-data"]])
 
+    def test_listing_says_what_backing_out_leaves_and_the_prompt_says_it_goes_on(self):
+        status, out, err = self.replace("kz", "replace", args=["--no-archive"])
+        self.assertEqual(status, 0, err)
+        self.assertIn("If you stop here, its volumes stay as they are, but its env files may already "
+                      "hold the new source's settings (e.g. a new image tag): put back the old ones "
+                      "before you start it.", out)
+        self.assertNotIn(ENV_WARNING, out)
+        self.assertEqual(self.prompts[0], "Type the instance's name (kz) to go on (next: it stops the "
+                                          "instance; no archive is made): ")
+
+    def test_the_archiving_prompt_says_it_goes_on(self):
+        status, out, err = self.replace("kz", "replace")
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.prompts[0], "Type the instance's name (kz) to go on (next: it stops the "
+                                          "instance and archives the volumes it replaces): ")
+
     def test_env_change_after_prompt_refuses_before_removal(self):
         def change():
             write(self.home / "kz" / "db.env", "TAG=other\n")

@@ -287,7 +287,7 @@ ENV_WARNING_TEXT="Put back the ones the current volumes were made with before yo
     run_replace "$BIN/pihx" "$NAME" "$NAME"$'\nreplace' --from from --no-archive
     assert_success
     assert_output --partial "No archive (--no-archive): nothing of the removed volumes is kept"
-    assert_output --partial "Type the instance's name ($NAME) to stop it (no archive is made): "
+    assert_output --partial "Type the instance's name ($NAME) to go on (next: it stops the instance; no archive is made): "
     assert_output --partial "Type replace to remove ${NAME}_db-data"
     assert_output --partial "the replaced volumes weren't archived"
     assert_equal "$(archives)" ""
