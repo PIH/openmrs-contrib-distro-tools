@@ -323,9 +323,13 @@ Otherwise, in order:
 5. **`pihx <name> initialize --from run --replace`**, in `tmux` or `screen`. It lists the volumes it
    replaces, asks for the instance's name, stops the instance, archives them, and asks for `replace`
    before removing them. Add `--no-archive` when step 3's backup is enough: nothing of the old
-   `db-data` is then kept. The source's runtime properties are set aside and rewritten from the
-   instance's environment ([openmrs-data after a restore](#openmrs-data-after-a-restore)). If it
-   fails, the instance won't start until the job is finished or the marker is removed
+   `db-data` is then kept. If `run/` also holds `openmrs.tar.gz`, the source's runtime properties are
+   set aside and rewritten from the instance's environment
+   ([openmrs-data after a restore](#openmrs-data-after-a-restore)). If it fails, the instance won't
+   start until the job is finished or you go back. To finish, run `initialize --from run` again
+   (add `--replace` if some of the volumes exist again). To go back, put back the env copy from
+   step 4, and either the archived volume (its `RESTORE.txt` says how) or step 3's backup, before any
+   start. Removing the marker only lets `start` create the missing volumes empty
    ([Replacing an existing instance's volumes](#replacing-an-existing-instances-volumes)).
 6. **Compare**, before the first start: `pihx <name> summary --output=after.txt`, then `diff` it
    with the source's fingerprint. `[server]` and `[accounts]` will differ (version, character set,
