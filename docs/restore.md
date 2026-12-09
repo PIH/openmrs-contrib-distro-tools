@@ -237,6 +237,9 @@ them with the module's `runtime_properties` / `java_system_properties` instead: 
 on every apply. Once you've finished comparing, delete `openmrs-runtime.properties.restored` (it
 holds the source's secrets).
 
+Restoring a large database takes a while, and a dump's import prints nothing.
+`pihx <name> openmrs-db restore-progress`, in a second terminal, shows how far it has got ([openmrs-db](../services/openmrs-db/README.md#restoring-and-summarizing)).
+
 ## Checking a restore
 
 Fingerprint the source before the backup with `openmrs-utils fingerprint`, and the new instance

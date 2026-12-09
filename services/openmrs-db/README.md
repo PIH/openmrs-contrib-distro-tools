@@ -164,5 +164,9 @@ by its owner only (a database's errors can quote rows).
 `initialize` restores the database from the entries `openmrs-db.sql[.gz|.7z|.zip]`,
 `openmrs-db.percona*` or `openmrs-db.datadir/` ([Initializing an instance](../../docs/restore.md)).
 After a physical restore the source's accounts are reset to the instance's.
+`pihx <name> openmrs-db restore-progress`, in a second terminal while `initialize` runs, prints every
+30 seconds how far it has got: how much of a dump MySQL has read (like `pv`; of the compressed file
+for a `.sql.gz`) and about how long is left, or how much of a Percona backup has been extracted and
+then copied into `db-data`. It reads only offsets and sizes, never the data.
 `pihx <name> summary` prints the database's sections, from the running container or, with the
 instance stopped, from its volume.

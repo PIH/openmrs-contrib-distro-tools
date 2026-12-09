@@ -53,12 +53,18 @@ while true; do
             left=", about $(( ($2 - $1) * (now - first_time) / ($1 - first_pos) / 60 ))m left"
         fi
         echo "$stamp dump import: $(human "$1") of $(human "$2") read ($(( $1 * 100 / $2 ))%)$left"
-    elif set -- $(sizes "$SERVICE_NAME-restore-mysql-volume" /staging/backup /var/lib/mysql) && [ $# -eq 2 ]; then
-        echo "$stamp Percona copy-back: $(human "$2") of $(human "$1") in db-data ($(( $2 * 100 / $1 ))%)"
-    elif set -- $(sizes "$SERVICE_NAME-extract-percona-backup" /staging) && [ $# -eq 1 ]; then
-        echo "$stamp extracting the Percona backup: $(human "$1") so far"
     else
-        echo "$stamp nothing of openmrs-db's restore is running"
+        # Two sizes while the copy-back runs (the backup, then db-data); one while it's extracted.
+        copy_back=$(sizes "$SERVICE_NAME-restore-mysql-volume" /staging/backup /var/lib/mysql)
+        extracted=$(sizes "$SERVICE_NAME-extract-percona-backup" /staging)
+        set -- $copy_back
+        if [ $# -eq 2 ]; then
+            echo "$stamp Percona copy-back: $(human "$2") of $(human "$1") in db-data ($(( $2 * 100 / $1 ))%)"
+        elif [ -n "$extracted" ]; then
+            echo "$stamp extracting the Percona backup: $(human "$extracted") so far"
+        else
+            echo "$stamp nothing of openmrs-db's restore is running"
+        fi
     fi
     sleep "$interval"
 done
