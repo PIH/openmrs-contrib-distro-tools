@@ -265,7 +265,8 @@ the `[data-dir]` section by default; `--include-distribution-artifacts` keeps it
 A logical dump moves a database from a 5.6 server to a new 8.4 instance: no conversion step, and
 the dump's server version doesn't matter to the restore. In order:
 
-1. **Run the preflight on a copy of the source database, and fix what it reports.**
+1. **Run the preflight, and fix what it reports in the source database.** Run it against a copy
+   first if you'd rather not load the source; the fixes still go into the source before the dump.
    `MYSQL_PASSWORD=<root password> openmrs-utils mysql-upgrade-preflight --container=<db container>`
    ([Utilities](utilities.md#the-utilities)). Fix the zero dates (`zero_dates`) before the move, in
    the source: after it, OpenMRS fails to save such a row. Fix the zero column defaults
