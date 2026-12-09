@@ -6,9 +6,9 @@
 # Why: the entrypoint imports as root, and a dump taken with --strip-definers has no DEFINER
 # clauses, so root becomes the definer of everything the dump creates. From MySQL 8.0.16 an account
 # without SYSTEM_USER can't drop or replace an object whose definer has it, and OpenMRS's Liquibase
-# re-creates its routines at every start, as the instance's account. MySQL 5.6 has no such rule, so
-# there is nothing to do on it. Only root@localhost's objects change hands, and only in the instance's
-# database: the account has no privileges in any other database a dump holds. Views are left alone:
+# re-creates its routines at every start, as the instance's account. MySQL 5.6 and MariaDB have no
+# such rule, so there is nothing to do on them. Only root@localhost's objects change hands, and only
+# in the instance's database: the account has no privileges in any other database a dump holds. Views are left alone:
 # replacing a view root defined works.
 #
 # It dumps those routines and triggers (no tables, no rows), names the account as their definer
@@ -27,8 +27,10 @@ as_root() { # <mysql|mysqldump> [args...]
         -uroot --protocol=socket "$@"
 }
 
+# MariaDB has no such rule either; its 11.x images have only the mariadb client, no mysql.
+command -v mysql > /dev/null || exit 0
 case "$(as_root mysql -N -e 'SELECT VERSION()')" in
-    5.*) exit 0 ;;
+    5.* | *MariaDB*) exit 0 ;;
 esac
 
 db=$MYSQL_DATABASE
