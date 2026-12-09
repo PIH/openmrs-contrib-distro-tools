@@ -428,6 +428,24 @@ class ChecksTest(ReplaceSetTest):
                     f"{root / name} changed since initialize started (before the removal): "
                     "something else is managing kz's files (hold it first). Nothing was deleted.")
 
+    def test_a_changed_restore_overlay_is_refused(self):
+        # The overlays the run uses, and their `after`: Compose reads them during the restore.
+        for name in ("datadir.yaml", "reset.yaml"):
+            with self.subTest(name=name):
+                home, tools = two_service_instance(self.root / name)
+                inst = instance.open(home, "kz", tools=tools)
+                choices = initialize.choose(inst, Path("/f"), [("db.datadir", "dir")])
+                overlays = [o for c in choices for o in c.overlays()]
+                snapshot = replace.snapshot_env(inst, overlays)
+                self.assertIn(tools / "services" / "db" / "restore" / "reset.yaml", snapshot)
+                # One the run doesn't use isn't its business.
+                write(tools / "services" / "db" / "restore" / "dump.yaml", "x: 1\n")
+                replace.check_env_unchanged(inst, snapshot, "before the stop")
+                changed = write(tools / "services" / "db" / "restore" / name, "x: 1\n")
+                with self.assertRaises(CliError) as raised:
+                    replace.check_env_unchanged(inst, snapshot, "before the stop")
+                self.assertIn(f"{changed} changed", str(raised.exception))
+
     def test_a_file_that_vanishes_while_read_is_a_change(self):
         home, tools = two_service_instance(self.root)
         inst = instance.open(home, "kz", tools=tools)

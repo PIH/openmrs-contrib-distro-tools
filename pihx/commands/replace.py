@@ -13,6 +13,7 @@ images, env files), with what it records of the old volumes (their last image)."
 import dataclasses
 import subprocess
 import sys
+from pathlib import Path
 
 from pihx import compose as compose_module
 from pihx import images as images_module
@@ -291,16 +292,19 @@ def _read(path):
         return None
 
 
-def snapshot_env(inst):
-    """{path: bytes, or None if missing} of the files Compose reads for <inst>, as the run began."""
-    return {p: _read(p) for p in _settings_files(inst)}
+def snapshot_env(inst, overlays=()):
+    """{path: bytes, or None if missing} of the files Compose reads for <inst>, as the run began,
+    and of the restore <overlays> the run uses (Restore.overlays: each chosen overlay and its
+    `after`), which Compose reads during the restore."""
+    return {p: _read(p) for p in sorted(set(_settings_files(inst)) | set(map(Path, overlays)))}
 
 
 def check_env_unchanged(inst, snapshot, when):
-    """Refuses if any file Compose reads for <inst> was edited, added or removed since <snapshot>:
-    the checks were made against those settings, and whatever changed them (e.g. configuration
-    management, not held) would start the instance on the old ones once the lock is released."""
-    now = {p: _read(p) for p in _settings_files(inst)}
+    """Refuses if any file Compose reads for <inst>, or any file in <snapshot> (the overlays), was
+    edited, added or removed since <snapshot>: the checks were made against those settings, and
+    whatever changed them (e.g. configuration management, not held) would start the instance on
+    the old ones once the lock is released."""
+    now = {p: _read(p) for p in set(_settings_files(inst)) | set(snapshot)}
     for path in sorted(set(snapshot) | set(now)):
         if snapshot.get(path) != now.get(path):
             raise CliError(f"{path} changed since initialize started ({when}): something else is "
