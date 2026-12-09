@@ -63,8 +63,8 @@ Commands:
                              Fill a new instance's volumes from a directory with an entry per service
                              (or an image's /seed directory), before its first start. --replace
                              does it for an instance that has volumes, replacing those of the
-                             services in the source after archiving them (to $PIHX_HOME/<instance>.
-                             archive-<time>/ or a new or empty <dir>; --no-archive skips the archive)
+                             services in the source after archiving them (to $PIHX_HOME/<instance>.replaced-<time>/
+                             or a new or empty <dir>; --no-archive skips the archive)
   archive [--to=<dir>]       Archive the stopped instance: one <volume>.tar.gz per volume (those
                              of removed services too), copies of its env files and RESTORE.txt, in
                              $PIHX_HOME/<instance>.archive-<time>/ or a new or empty <dir>
