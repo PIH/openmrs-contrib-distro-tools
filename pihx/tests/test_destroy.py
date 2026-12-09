@@ -579,4 +579,7 @@ class DestroyTest(LifecycleTest):
         with mock.patch("sys.stderr", new=io.StringIO()) as err:
             self.graceful(done(returncode=1))
         self.assertIn("graceful stop of kz failed", err.getvalue())
+        # Compose printed its error already; it isn't captured, so there is nothing to quote.
+        self.assertNotIn("()", err.getvalue())
+        self.assertIn("Compose's error is above", err.getvalue())
         self.assertIn("down", self.compose_calls[1])

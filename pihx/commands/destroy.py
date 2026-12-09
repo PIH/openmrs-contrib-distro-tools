@@ -72,10 +72,12 @@ def graceful_stop(inst, compose, timeout=300):
     """Stops the instance's containers with <timeout> seconds to finish (a database killed after
     Compose's default 10 s may need recovery), then stop(). A failed or empty stop is not an error
     here: stop() removes whatever is left, and says so if it can't."""
+    # Not captured: Compose shows each container stopping as it goes, which can take minutes, and
+    # prints its own error.
     result = compose.run("--profile", "*", "stop", "-t", str(timeout), check=False)
     if result.returncode != 0:
-        note(f"warning: the graceful stop of {inst.name} failed ({_stderr(result)}); stopping "
-             "it the usual way, which gives the containers less time to finish.")
+        note(f"warning: the graceful stop of {inst.name} failed (Compose's error is above); "
+             "stopping it the usual way, which gives the containers less time to finish.")
     stop(inst, compose)
 
 
