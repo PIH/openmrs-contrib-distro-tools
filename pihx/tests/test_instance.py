@@ -126,3 +126,50 @@ class InstanceTest(TempDirTest):
             self.open().config()
         self.assertIn(str(self.home / "kz" / "app.env"), str(raised.exception))
         self.assertIn("line 2", str(raised.exception))
+
+
+class IncompleteMarkerTest(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.home, self.tools = two_service_instance(self.root)
+        self.kz = instance.open(self.home, "kz", tools=self.tools)
+        self.marker = self.home / "kz" / ".initialize-incomplete"
+
+    def test_write_records_the_archive_and_the_time_for_the_user_alone(self):
+        instance.write_incomplete_marker(self.kz, "/home/x/kz.replaced-1")
+        lines = self.marker.read_text().splitlines()
+        self.assertEqual(lines[0], "archive=/home/x/kz.replaced-1")
+        self.assertRegex(lines[1], r"^time=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
+        self.assertEqual(self.marker.stat().st_mode & 0o777, 0o600)
+
+    def test_no_archive_is_recorded_as_none(self):
+        instance.write_incomplete_marker(self.kz, None)
+        self.assertEqual(self.marker.read_text().splitlines()[0], "archive=none")
+
+    def test_clear_removes_it_and_is_a_no_op_without_it(self):
+        instance.clear_incomplete_marker(self.kz)
+        instance.write_incomplete_marker(self.kz, None)
+        instance.clear_incomplete_marker(self.kz)
+        self.assertFalse(self.marker.exists())
+
+    def test_no_marker_no_refusal(self):
+        instance.refuse_if_incomplete(self.kz, "start")
+
+    def test_the_refusal_names_the_archive_the_way_out_and_the_override(self):
+        instance.write_incomplete_marker(self.kz, "/home/x/kz.replaced-1")
+        with self.assertRaises(instance.InstanceError) as raised:
+            instance.refuse_if_incomplete(self.kz, "update")
+        message = str(raised.exception)
+        self.assertIn("kz's last initialize didn't finish", message)
+        self.assertIn("so update would start it on missing or empty data", message)
+        self.assertIn("'pihx kz initialize --from <dir>'", message)
+        self.assertIn("/home/x/kz.replaced-1/, whose RESTORE.txt says how to put them back",
+                      message)
+        self.assertIn(f"Remove {self.marker} to override.", message)
+
+    def test_without_an_archive_the_refusal_says_to_use_your_own_backup(self):
+        instance.write_incomplete_marker(self.kz, None)
+        with self.assertRaises(instance.InstanceError) as raised:
+            instance.refuse_if_incomplete(self.kz, "start")
+        self.assertIn("they weren't archived: use your own backup", str(raised.exception))
+        self.assertNotIn("RESTORE.txt", str(raised.exception))

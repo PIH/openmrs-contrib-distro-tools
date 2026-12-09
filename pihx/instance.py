@@ -3,6 +3,7 @@ presence makes the service part of the instance), optional <svc>.override.yaml, 
 the tools directory the instance runs."""
 
 import dataclasses
+import datetime
 import os
 import re
 from pathlib import Path
@@ -11,6 +12,8 @@ from pihx import compose, envfile, services as services_module
 
 INSTANCE_ENV = "instance.env"
 INSTANCE_DEFAULTS = "instance.env.defaults"
+# Written before initialize --replace removes volumes, removed when the restore finishes.
+INCOMPLETE_MARKER = ".initialize-incomplete"
 # Global commands come first on the command line, so no instance can take their names.
 RESERVED_NAMES = frozenset({"list", "help", "version"})
 INSTANCE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -120,3 +123,42 @@ def _refuse_start_values(instance_dir, services):
 def home():
     """PIHX_HOME, the directory holding the instances (default ~/pihx)."""
     return Path(os.environ.get("PIHX_HOME") or Path.home() / "pihx").absolute()
+
+
+def write_incomplete_marker(inst, archive):
+    """Records that volumes were removed and not yet restored: while the file exists, start, update
+    and run-service refuse, because they would create the missing volumes empty and start on them.
+    <archive> is the directory holding what was removed, or None if nothing was archived."""
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    path = inst.dir / INCOMPLETE_MARKER
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as out:
+        out.write(f"archive={archive or 'none'}\ntime={now}\n")
+
+
+def clear_incomplete_marker(inst):
+    """Removes the marker; nothing to do if it isn't there."""
+    (inst.dir / INCOMPLETE_MARKER).unlink(missing_ok=True)
+
+
+def refuse_if_incomplete(inst, command):
+    """Raises InstanceError if the marker exists, naming <command> as what is refused. Call it
+    inside the lock, before any Compose or docker call."""
+    path = inst.dir / INCOMPLETE_MARKER
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        return
+    archive = "none"
+    for line in lines:
+        if line.startswith("archive="):
+            archive = line[len("archive="):]
+    if archive == "none":
+        where = "they weren't archived: use your own backup"
+    else:
+        where = (f"the volumes it replaced are in {archive}/, whose RESTORE.txt says how to put "
+                 "them back")
+    raise InstanceError(
+        f"{inst.name}'s last initialize didn't finish: some of its volumes were removed and not "
+        f"restored, so {command} would start it on missing or empty data. Finish it with "
+        f"'pihx {inst.name} initialize --from <dir>' ({where}). Remove {path} to override.")
