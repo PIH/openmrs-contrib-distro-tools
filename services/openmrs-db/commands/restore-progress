@@ -1,0 +1,64 @@
+#!/bin/sh
+# Shows how far `initialize` has got restoring openmrs-db, every 30 seconds until Ctrl-C.
+# pihx: no-lock
+#
+# Usage: pihx <instance> openmrs-db restore-progress [<seconds between lines>]
+#
+# Run it in a second terminal while `pihx <instance> initialize` restores openmrs-db. It reads file
+# offsets and sizes in the restore's containers, never the data:
+#   a dump (.sql, .sql.gz, or one extracted from .sql.7z/.zip): how much of the file MySQL has read,
+#     as pv would (for a .sql.gz, of the compressed file), and about how long is left
+#   a Percona backup: how much has been extracted, then how much of it is copied into db-data
+set -eu
+
+interval=${1:-30}
+case "$interval" in
+    ''|*[!0-9]*|0) echo "usage: pihx $PIHX_INSTANCE openmrs-db restore-progress [<seconds>]" >&2; exit 2 ;;
+esac
+
+# The size in bytes of each path given, in container $1 if it's running.
+sizes() {
+    container=$1; shift
+    docker exec "$container" du -sk "$@" 2>/dev/null | while read -r kb _; do echo $((kb * 1024)); done
+}
+human() { awk -v b="$1" 'BEGIN { if (b >= 1073741824) printf "%.1fG", b / 1073741824; else printf "%.0fM", b / 1048576 }'; }
+
+# "<offset> <size>" of the file under /docker-entrypoint-initdb.d that a process in openmrs-db is
+# reading: gunzip for a .sql.gz, mysql for a .sql (MySQL's entrypoint imports it on first start).
+# Privileged and as root: the entrypoint switched to the mysql user, which makes its processes'
+# open files readable only with ptrace rights. The exec reads /proc and nothing else.
+dump_read() {
+    # shellcheck disable=SC2016 # expanded in the container
+    docker exec --privileged -u 0 "$SERVICE_NAME-openmrs-db" sh -c '
+        for fd in /proc/[0-9]*/fd/*; do
+            file=$(readlink "$fd" 2>/dev/null) || continue
+            case "$file" in /docker-entrypoint-initdb.d/*) ;; *) continue ;; esac
+            info=$(echo "$fd" | sed "s|/fd/|/fdinfo/|")
+            echo "$(sed -n "s/^pos:[[:space:]]*//p" "$info") $(stat -L -c %s "$file")"
+            exit 0
+        done' 2>/dev/null || true
+}
+
+start=$(date +%s)
+first_pos=""   # the first offset seen, and when: the time left is estimated from the rate since
+while true; do
+    now=$(date +%s)
+    stamp="+$(( (now - start) / 60 ))m"
+    read_pos=$(dump_read)
+    if [ -n "$read_pos" ]; then
+        set -- $read_pos
+        [ -n "$first_pos" ] || { first_pos=$1; first_time=$now; }
+        left=""
+        if [ "$1" -gt "$first_pos" ]; then
+            left=", about $(( ($2 - $1) * (now - first_time) / ($1 - first_pos) / 60 ))m left"
+        fi
+        echo "$stamp dump import: $(human "$1") of $(human "$2") read ($(( $1 * 100 / $2 ))%)$left"
+    elif set -- $(sizes "$SERVICE_NAME-restore-mysql-volume" /staging/backup /var/lib/mysql) && [ $# -eq 2 ]; then
+        echo "$stamp Percona copy-back: $(human "$2") of $(human "$1") in db-data ($(( $2 * 100 / $1 ))%)"
+    elif set -- $(sizes "$SERVICE_NAME-extract-percona-backup" /staging) && [ $# -eq 1 ]; then
+        echo "$stamp extracting the Percona backup: $(human "$1") so far"
+    else
+        echo "$stamp nothing of openmrs-db's restore is running"
+    fi
+    sleep "$interval"
+done
