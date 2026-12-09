@@ -186,8 +186,20 @@ ENV_WARNING_TEXT="Put back the ones the current volumes were made with before yo
     assert_failure
     assert_output --partial "$NAME's last initialize didn't finish"
     assert_output --partial "$archive/"
+    assert_output --partial "/from --replace'"
     assert_equal "$(volumes)" ""
     assert_equal "$(running)" ""
+    # A source with only the dump would make openmrs-data empty and clear the marker: refused,
+    # with or without --replace, before anything is created.
+    dump_source dump-only 3
+    run_replace "$BIN/pihx" "$NAME" "" --from dump-only --no-archive
+    assert_failure
+    assert_output --partial "this source doesn't restore ${NAME}_openmrs-data"
+    run timeout 300 "$BIN/pihx" "$NAME" initialize --from dump-only
+    assert_failure
+    assert_output --partial "this source doesn't restore ${NAME}_openmrs-data"
+    assert [ -f "$DIR/.initialize-incomplete" ]
+    assert_equal "$(volumes)" ""
 }
 
 @test "a dump MySQL rejects fails the replace after the removal: the marker stays, and start refuses" {
