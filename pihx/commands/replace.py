@@ -415,126 +415,172 @@ def _print_list(inst, restore, rset, options, dest, running, staging_kb):
         print("It keeps:")
         for v in rset.kept:
             print(f"  kept     {v}")
-    if dest is None:
+    if dest is not None:
+        print(f"It archives the replaced volumes to {dest.path}/ first.")
+    elif options.no_archive:
         print("No archive (--no-archive): nothing of the removed volumes is kept; the way back is "
               "your own backup.")
     else:
-        print(f"It archives the replaced volumes to {dest.path}/ first.")
+        print("No archive: nothing it replaces, only an earlier failed run's staging volumes.")
     if options.seed_image:
         print(f"The source is the seed image {options.seed_image} (its /seed directory).")
     print(ENV_WARNING)
 
 
+def _removal_state(inst, compose, doomed, rset, dest):
+    """After the marker is written and the removal has begun: what was removed and what is left,
+    where the removed volumes are kept, and what the marker means."""
+    try:
+        left = sorted(set(doomed) & volumes_module.listed(compose))
+        removed = ", ".join(v for v in doomed if v not in left) or "none"
+        state = f"Removed: {removed}; left: {', '.join(left) or 'none'}."
+    except Exception:
+        state = "Which of them were removed couldn't be told ('docker volume ls')."
+    if dest is not None:
+        where = (f"The archive in {dest.path}/ holds all of {', '.join(rset.replace)}; a "
+                 "re-run archives only what is left, so pass --no-archive then.")
+    else:
+        where = "No archive was made: the way back is your own backup."
+    return f"{state} {where} {incomplete(inst)}"
+
+
 def run(inst, restore, rset, options):
     """initialize --replace from the list to the removal, on the planned <restore> and its
     ReplaceSet <rset>: lists what goes, asks for the instance's name, stops the instance gracefully,
-    archives <rset>.replace (unless --no-archive), asks for `replace`, checks again that nothing
-    changed, writes the marker, and removes exactly <rset>.replace and <rset>.staging -- never
-    <rset>.kept. Anything that stops it before the removal deletes nothing. Returns the archive's
-    directory, or None without one. The caller holds the lock."""
+    archives <rset>.replace (unless --no-archive, or there is nothing to replace), asks for
+    `replace`, checks again that nothing changed, writes the marker, and removes exactly
+    <rset>.replace and <rset>.staging -- never <rset>.kept. Anything that stops it before the
+    removal deletes nothing, and every stop (an interrupt too) says what state it leaves. Returns
+    the archive's directory, or None without one. The caller holds the lock."""
     name = inst.name
     compose = restore.base
     _refuse_unsafe(inst, rset)
-    dest = None if options.no_archive else destination(inst, options)
+    # Only staging volumes (R empty): nothing to keep, so no archive.
+    archiving = not options.no_archive and bool(rset.replace)
+    dest = destination(inst, options) if archiving else None
     image = archive_module.alpine_image(inst)
     staging_kb = {v: archive_module.size_kb(compose, image, v) for v in rset.staging}
     running = archive_module.running_containers(inst, compose)
     _print_list(inst, restore, rset, options, dest, running, staging_kb)
-
-    if dest is None:
-        answer = destroy_module.ask(f"Type the instance's name ({name}) to stop it (no archive "
-                                    "is made): ")
-    else:
-        answer = destroy_module.ask(f"Type the instance's name ({name}) to stop it and archive "
-                                    "the volumes it replaces: ")
-    if answer != name:
-        raise CliError(f"initialize --replace stopped: nothing was changed. {ENV_WARNING}")
-
-    if dest is not None:
-        try:
-            dest.make()
-        except CliError as e:
-            hint = ""
-            if options.archive_to is None and not os.access(dest.path.parent, os.W_OK):
-                hint = (f" ({dest.path.parent} isn't writable, as on a Puppet-managed host: "
-                        "give --archive-to=<dir>, or --no-archive if you have a backup of your "
-                        "own)")
-            raise CliError(f"{e}{hint}. {ENV_WARNING}") from None
-        try:
-            archive_module.check_space(dest, sum(restore.replaced_kb[v] for v in rset.replace))
-        except BaseException as e:
-            dest.discard()
-            if not isinstance(e, Exception):
-                raise
-            raise CliError(f"{e} {ENV_WARNING}") from None
-
-    stopped = f"{name} is stopped"
-    try:
-        destroy_module.graceful_stop(inst, compose)
-    except BaseException as e:
-        if dest is not None:
-            dest.discard()
-        if not isinstance(e, Exception):
-            raise
-        raise CliError(f"{e}. Nothing was deleted; {name} may be stopped. {ENV_WARNING}") \
-            from None
-    if dest is not None:
-        _, taken = archive_module.timestamp()
-        try:
-            kb = archive_module.write(inst, compose, image, rset.replace, dest, taken,
-                                      archive_module.REPLACE_COMMAND,
-                                      replaced_images=restore.replaced_images)
-        except BaseException as e:
-            if not isinstance(e, Exception):
-                raise
-            raise CliError(f"{e}. Nothing was deleted, and the incomplete archive is removed; "
-                           f"{stopped}. {ENV_WARNING}") from None
-        print(f"Archived {', '.join(rset.replace) or 'no volumes'} to {dest.path}/ "
-              f"({volumes_module.human(kb)}); {archive_module.RESTORE_FILE} there says how to "
-              "put them back.")
-        stopped += f", and the archive is kept in {dest.path}/"
-    else:
-        print(f"Stopped {name}. No archive was made: once removed, nothing of the volumes is "
-              "kept.")
-
     doomed = rset.replace + rset.staging
-    answer = destroy_module.ask(f"Type replace to remove {', '.join(doomed)} and restore {name} "
-                                "from the source: ")
-    if answer != "replace":
-        raise CliError(f"initialize --replace stopped: nothing was deleted. {stopped}. "
-                       f"{ENV_WARNING}")
 
-    # Since the plan: the operator's (or configuration management's) edits, a container started
-    # on the volumes, and the free space may all have changed while the prompts waited.
-    try:
-        check_env_unchanged(inst, restore.env_snapshot, "before the removal")
-        check_in_use(inst, restore.env(), doomed)
-        # The archive is on disk now, so the free space measured already counts it.
-        restore.check_disk_space(archive_kb=0)
-    except CliError as e:
-        raise CliError(f"{_without_outcome(e)} Nothing was deleted; {stopped}. {ENV_WARNING}") \
-            from None
+    # How far it got, for the message an interrupt (Ctrl-C, or SIGHUP/SIGTERM, which initialize
+    # turns into one) ends with: Exceptions get their own below.
+    phase = "asking"
+    stopped = f"{name} is stopped"
 
-    # Before the removal: from here until the restore succeeds, start, update and run-service
-    # refuse, since they would create the missing volumes empty.
-    instance_module.write_incomplete_marker(inst, dest.path if dest is not None else None)
+    def interrupted():
+        if phase == "asking":
+            return f"initialize --replace interrupted: nothing was changed. {ENV_WARNING}"
+        if phase == "stopping":
+            return (f"initialize --replace interrupted: nothing was deleted; {name} may be "
+                    f"stopped. {ENV_WARNING}")
+        if phase == "archiving":
+            return (f"initialize --replace interrupted: nothing was deleted, and the incomplete "
+                    f"archive is removed; {stopped}. {ENV_WARNING}")
+        if phase == "removing":
+            return (f"initialize --replace interrupted while removing volumes. "
+                    f"{_removal_state(inst, compose, doomed, rset, dest)} {ENV_WARNING}")
+        return f"initialize --replace interrupted: nothing was deleted; {stopped}. {ENV_WARNING}"
+
     try:
-        destroy_module.remove_volumes(compose, doomed)
+        if dest is not None:
+            answer = destroy_module.ask(f"Type the instance's name ({name}) to stop it and "
+                                        "archive the volumes it replaces: ")
+        else:
+            answer = destroy_module.ask(f"Type the instance's name ({name}) to stop it (no "
+                                        "archive is made): ")
+        if answer != name:
+            raise CliError(f"initialize --replace stopped: nothing was changed. {ENV_WARNING}")
+
+        if dest is not None:
+            # The default directory may exist already (e.g. a run in the same second): only one
+            # this run made is removed again.
+            made_here = dest.existing or not dest.path.exists()
+            try:
+                dest.make()
+            except BaseException as e:
+                if made_here:
+                    dest.discard()
+                if not isinstance(e, Exception):
+                    raise
+                hint = ""
+                if options.archive_to is None and not os.access(dest.path.parent, os.W_OK):
+                    hint = (f" ({dest.path.parent} isn't writable, as on a Puppet-managed host: "
+                            "give --archive-to=<dir>, or --no-archive if you have a backup of "
+                            "your own)")
+                raise CliError(f"{e}{hint}. {ENV_WARNING}") from None
+            try:
+                archive_module.check_space(dest, sum(restore.replaced_kb[v]
+                                                     for v in rset.replace))
+            except BaseException as e:
+                dest.discard()
+                if not isinstance(e, Exception):
+                    raise
+                raise CliError(f"{e} {ENV_WARNING}") from None
+
+        phase = "stopping"
+        try:
+            destroy_module.graceful_stop(inst, compose)
+        except BaseException as e:
+            if dest is not None:
+                dest.discard()
+            if not isinstance(e, Exception):
+                raise
+            raise CliError(f"{e}. Nothing was deleted; {name} may be stopped. {ENV_WARNING}") \
+                from None
+        phase = "stopped"
+        if dest is not None:
+            phase = "archiving"
+            _, taken = archive_module.timestamp()
+            try:
+                kb = archive_module.write(inst, compose, image, rset.replace, dest, taken,
+                                          archive_module.REPLACE_COMMAND,
+                                          replaced_images=restore.replaced_images)
+            except Exception as e:
+                raise CliError(f"{e}. Nothing was deleted, and the incomplete archive is "
+                               f"removed; {stopped}. {ENV_WARNING}") from None
+            stopped += f", and the archive is kept in {dest.path}/"
+            phase = "stopped"
+            print(f"Archived {', '.join(rset.replace)} to {dest.path}/ "
+                  f"({volumes_module.human(kb)}); {archive_module.RESTORE_FILE} there says how "
+                  "to put them back.")
+        elif options.no_archive:
+            print(f"Stopped {name}. No archive was made: once removed, nothing of the volumes is "
+                  "kept.")
+        else:
+            print(f"Stopped {name}. Nothing to archive: only staging volumes are removed.")
+
+        answer = destroy_module.ask(f"Type replace to remove {', '.join(doomed)} and restore "
+                                    f"{name} from the source: ")
+        if answer != "replace":
+            raise CliError(f"initialize --replace stopped: nothing was deleted. {stopped}. "
+                           f"{ENV_WARNING}")
+
+        # Since the plan: the operator's (or configuration management's) edits, a container
+        # started on the volumes, and the free space may all have changed while the prompts
+        # waited. Before the removal, the marker: from then until the restore succeeds, start,
+        # update and run-service refuse, since they would create the missing volumes empty.
+        try:
+            check_env_unchanged(inst, restore.env_snapshot, "before the removal")
+            check_in_use(inst, restore.env(), doomed)
+            # The archive is on disk now, so the free space measured already counts it.
+            restore.check_disk_space(archive_kb=0)
+            instance_module.write_incomplete_marker(inst, dest.path if dest is not None else None)
+        except Exception as e:
+            raise CliError(f"{_without_outcome(e)} Nothing was deleted; {stopped}. "
+                           f"{ENV_WARNING}") from None
+
+        phase = "removing"
+        try:
+            destroy_module.remove_volumes(compose, doomed)
+        except Exception as e:
+            raise CliError(f"{e}. {_removal_state(inst, compose, doomed, rset, dest)} "
+                           f"{ENV_WARNING}") from None
     except BaseException as e:
         if not isinstance(e, Exception):
-            raise
-        try:
-            left = sorted(set(doomed) & volumes_module.listed(compose))
-            removed = ", ".join(v for v in doomed if v not in left) or "none"
-            state = f"Removed: {removed}; left: {', '.join(left)}."
-        except volumes_module.VolumeError:
-            state = "Which of them were removed couldn't be told ('docker volume ls')."
-        if dest is not None:
-            where = (f"The archive in {dest.path}/ holds all of {', '.join(rset.replace)}; a "
-                     "re-run archives only what is left, so pass --no-archive then.")
-        else:
-            where = "No archive was made: the way back is your own backup."
-        raise CliError(f"{e}. {state} {where} {incomplete(inst)} {ENV_WARNING}") from None
+            note(interrupted())
+        raise
     for v in doomed:
         print(f"Removed volume {v}")
     return dest.path if dest is not None else None

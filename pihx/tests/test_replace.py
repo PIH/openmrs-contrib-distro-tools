@@ -746,6 +746,80 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
         self.assert_no_bare_start(out, err)
         self.assertFalse(any("up" in c for c in self.compose_calls))
 
+    def interrupt(self):
+        raise KeyboardInterrupt
+
+    def test_an_interrupt_at_the_replace_prompt_says_the_state(self):
+        status, out, err = self.replace("kz", self.interrupt)
+        self.assertEqual(status, 130, err)
+        [folder] = self.archives()
+        self.assertIn("nothing was deleted", err)
+        self.assertIn(f"the archive is kept in {folder}/", err)
+        self.assertIn(ENV_WARNING, err)
+        self.assert_no_bare_start(out, err)
+        self.assert_untouched()
+
+    def test_an_interrupt_at_the_name_prompt_changes_nothing(self):
+        status, out, err = self.replace(self.interrupt)
+        self.assertEqual(status, 130, err)
+        self.assertIn("nothing was changed", err)
+        self.assertIn(ENV_WARNING, err)
+        self.assertEqual(self.stops(), [])
+        self.assert_untouched()
+
+    def test_an_interrupt_during_the_removal_says_what_is_left(self):
+        real = self.fake_docker
+
+        def interrupted(argv, **kwargs):
+            if argv[1:3] == ["volume", "rm"]:
+                raise KeyboardInterrupt
+            return real(argv, **kwargs)
+        self.fake_docker = interrupted
+        status, out, err = self.replace("kz", "replace")
+        self.assertEqual(status, 130, err)
+        self.assertIn("interrupted while removing volumes", err)
+        self.assertIn("left: kz_db-data", err)
+        self.assertIn(f"{self.archives()[0]}/", err)
+        self.assertTrue(self.marker.exists())
+        self.assertIn(ENV_WARNING, err)
+        self.assert_no_bare_start(out, err)
+        self.assertFalse(any("up" in c for c in self.compose_calls))
+
+    def test_any_failure_just_before_the_removal_deletes_nothing(self):
+        with mock.patch.object(instance, "write_incomplete_marker",
+                               side_effect=PermissionError("denied")):
+            status, out, err = self.replace("kz", "replace")
+        self.assertEqual(status, 1)
+        self.assertIn("denied", err)
+        self.assertIn("Nothing was deleted; kz is stopped", err)
+        self.assertIn(ENV_WARNING, err)
+        self.assert_untouched()
+
+    def test_only_staging_volumes_make_no_archive(self):
+        del self.volumes["kz_db-data"]
+        self.volumes["kz_db-init"] = {"com.docker.compose.project": "kz"}
+        status, out, err = self.replace("kz", "replace")
+        self.assertEqual(status, 0, err)
+        self.assertEqual(len(self.prompts), 2)
+        self.assertEqual(self.archives(), [])
+        self.assertFalse(any("-czf" in c for c in self.docker_calls))
+        self.assertIn("Nothing to archive", out)
+        self.assertEqual(self.removed_volumes()[0], ["kz_db-init"])
+
+    def test_an_archive_directory_is_removed_however_its_making_fails(self):
+        real = initialize.replace_module.archive_module.Destination.make
+
+        def make(dest):
+            real(dest)
+            raise KeyboardInterrupt
+        with mock.patch.object(initialize.replace_module.archive_module.Destination, "make",
+                               make):
+            status, _, err = self.replace("kz", "replace")
+        self.assertEqual(status, 130, err)
+        self.assertEqual(self.archives(), [])
+        self.assertIn("nothing was changed", err)
+        self.assertEqual(self.stops(), [])
+
     def test_replace_with_empty_set_notes_and_proceeds(self):
         # A run that removed the volumes and then failed: R is gone, and the marker is there.
         del self.volumes["kz_db-data"]
