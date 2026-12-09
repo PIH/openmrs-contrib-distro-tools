@@ -193,7 +193,8 @@ what it made.
   that isn't named `<instance>_<volume>`, isn't labelled for the instance, or isn't declared by a
   `compose.yaml` or overlay (not only by an `<svc>.override.yaml`). The staging volumes an earlier
   failed run left (`db-init`, `percona-staging`) are removed with them, and not archived. If there
-  is nothing to replace, it is a plain `initialize`.
+  is nothing to replace, it is a plain `initialize`, which refuses while the instance is running
+  (it would stop it).
 - **Checks before anything is stopped or deleted.** Plain `initialize`'s checks, and that no
   container outside the instance uses a volume it replaces; that every image the restore needs is on
   the host (it pulls a missing one, and refuses if it can't); and the free space, counting what the
@@ -215,12 +216,13 @@ what it made.
   is no `--force`.
 - **The marker.** Just before the removal it writes `.initialize-incomplete` in the instance
   directory, naming the archive and the time. `initialize` removes it when the restore succeeds,
-  and plain `initialize --from` on an instance with the marker finishes the job (the volumes are
-  gone). While it exists, `start`, `restart`, `update` and `run-service` refuse, with a message that
+  and `initialize --from <dir> --replace` run again finishes the job: the volumes it removed are
+  gone, so there is nothing to ask about (plain `initialize` refuses while any other restore
+  volume, such as a kept `openmrs-data`, exists). While it exists, `start`, `restart`, `update` and `run-service` refuse, with a message that
   names the archive and its `RESTORE.txt`, or says to use your own backup: without it they would
   create the missing volumes empty, and an EMR would come up blank and look healthy. To finish, run
-  `initialize --from <dir>` (with `--replace` if some of the volumes exist again). To start anyway,
-  remove the file: that is the override.
+  `initialize --from <dir> --replace` again (after a partial removal, add `--no-archive`: the
+  archive already holds them all). To start anyway, remove the file: that is the override.
 - **When it stops.** Before the removal nothing is deleted. A failure or an interrupt (Ctrl-C,
   SIGHUP, SIGTERM: run it in `tmux` or `screen`) after it removes what the run made, and leaves the
   marker and the instance stopped; the message says so, and names the archive. Its env files are

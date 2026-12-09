@@ -567,11 +567,12 @@ def run(inst, restore, rset, options):
             # The archive is on disk now, so the free space measured already counts it.
             restore.check_disk_space(archive_kb=0)
             instance_module.write_incomplete_marker(inst, dest.path if dest is not None else None)
+            # From here the marker exists, so an interrupt says what the removal left.
+            phase = "removing"
         except Exception as e:
             raise CliError(f"{_without_outcome(e)} Nothing was deleted; {stopped}. "
                            f"{ENV_WARNING}") from None
 
-        phase = "removing"
         try:
             destroy_module.remove_volumes(compose, doomed)
         except Exception as e:
@@ -590,7 +591,7 @@ def incomplete(inst):
     """What the marker means, for the messages that leave it."""
     marker = inst.dir / instance_module.INCOMPLETE_MARKER
     return (f"{marker} stays, so {inst.name} won't start until 'pihx {inst.name} initialize "
-            "--from <dir>' finishes (or the file is removed).")
+            "--from <dir> --replace' finishes (or the file is removed).")
 
 
 def after_removal(inst, rset, archive):

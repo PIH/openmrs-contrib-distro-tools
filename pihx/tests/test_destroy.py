@@ -1,6 +1,7 @@
 """destroy, with Docker and Compose faked: two typed confirmations, a full backup before anything is
 deleted, and nothing deleted whenever it stops short."""
 
+import io
 import json
 import stat
 import subprocess
@@ -572,3 +573,10 @@ class DestroyTest(LifecycleTest):
             self.graceful(result)
             self.assertEqual(self.compose_calls[0], ("--profile", "*", "stop", "-t", "300"))
             self.assertIn("down", self.compose_calls[1])
+
+    def test_graceful_stop_warns_when_compose_stop_fails(self):
+        self.docker.containers = []
+        with mock.patch("sys.stderr", new=io.StringIO()) as err:
+            self.graceful(done(returncode=1))
+        self.assertIn("graceful stop of kz failed", err.getvalue())
+        self.assertIn("down", self.compose_calls[1])

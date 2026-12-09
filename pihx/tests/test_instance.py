@@ -162,7 +162,7 @@ class IncompleteMarkerTest(TempDirTest):
         message = str(raised.exception)
         self.assertIn("kz's last initialize didn't finish", message)
         self.assertIn("so update would start it on missing or empty data", message)
-        self.assertIn("'pihx kz initialize --from <dir>'", message)
+        self.assertIn("'pihx kz initialize --from <dir> --replace'", message)
         self.assertIn("/home/x/kz.replaced-1/, whose RESTORE.txt says how to put them back",
                       message)
         self.assertIn(f"Remove {self.marker} to override.", message)

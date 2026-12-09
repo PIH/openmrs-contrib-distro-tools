@@ -26,6 +26,7 @@ from pihx import images as images_module
 from pihx import volumes as volumes_module
 from pihx import services as services_module
 from pihx.commands import CliError
+from pihx.commands import archive as archive_module
 from pihx.commands import replace as replace_module
 from pihx.commands.instance_cmds import tools_dir
 
@@ -738,6 +739,12 @@ def restore_folder(inst, folder, label=None, replace=None):
     rset = restore.rset
     if rset is None or not (rset.replace or rset.staging):
         if rset is not None:
+            # Plain initialize only gets here on an instance with no restore volumes, which is
+            # never running. --replace can, and the restore ends with a `down` of the project.
+            if archive_module.running_containers(inst, restore.base):
+                raise CliError(f"--replace: nothing to replace, but {inst.name} is running, and "
+                               f"the restore would stop it: stop it first ('pihx {inst.name} "
+                               "stop'), then run this again. Nothing was changed.")
             note(f"--replace: nothing to replace (none of the volumes the source fills exists); "
                  f"initializing {inst.name} as usual.")
         execute_restore(inst, restore)

@@ -161,4 +161,5 @@ def refuse_if_incomplete(inst, command):
     raise InstanceError(
         f"{inst.name}'s last initialize didn't finish: some of its volumes were removed and not "
         f"restored, so {command} would start it on missing or empty data. Finish it with "
-        f"'pihx {inst.name} initialize --from <dir>' ({where}). Remove {path} to override.")
+        f"'pihx {inst.name} initialize --from <dir> --replace' (the volumes it removed are gone, "
+        f"so it restores them without asking; {where}). Remove {path} to override.")

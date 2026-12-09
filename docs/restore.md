@@ -314,22 +314,26 @@ Otherwise, in order:
 
    A directory with only `openmrs-db.sql.gz` leaves `openmrs-data` as it is. Put the fingerprint and
    any other file beside the directory, not in it. To restore the OpenMRS data directory too, back it
-   up with `openmrs-utils backup-openmrs-data-directory --output=run/openmrs.tar.gz`, but then
-   `--replace` replaces `openmrs-data` as well.
+   up with `openmrs-utils backup-openmrs-data-directory --volume=<name>_openmrs-data
+   --output=run/openmrs.tar.gz`, but then `--replace` replaces `openmrs-data` as well.
 4. **Keep a copy of the instance's `openmrs-db.env`** (e.g. `openmrs-db.env.5.6`), then set the 8.4
    tag and the lines of `services/openmrs-db/mysql-8.4.env` in it
    ([README](../services/openmrs-db/README.md#mysql-84)). If the move is abandoned, the copy is what
-   goes back with the 5.6 volume.
+   goes back with the 5.6 data: the archived volume, or with `--no-archive`, step 3's backup or dump.
 5. **`pihx <name> initialize --from run --replace`**, in `tmux` or `screen`. It lists the volumes it
    replaces, asks for the instance's name, stops the instance, archives them, and asks for `replace`
    before removing them. Add `--no-archive` when step 3's backup is enough: nothing of the old
    `db-data` is then kept. If `run/` also holds `openmrs.tar.gz`, the source's runtime properties are
    set aside and rewritten from the instance's environment
-   ([openmrs-data after a restore](#openmrs-data-after-a-restore)). If it fails, the instance won't
-   start until the job is finished or you go back. To finish, run `initialize --from run` again
-   (add `--replace` if some of the volumes exist again). To go back, put back the env copy from
-   step 4, and either the archived volume (its `RESTORE.txt` says how) or step 3's backup, before any
-   start. Removing the marker only lets `start` create the missing volumes empty
+   ([openmrs-data after a restore](#openmrs-data-after-a-restore)). If it stops before removing
+   anything (it says nothing was deleted), there is no marker: `openmrs-db.env` already holds the
+   8.4 settings, so put back the step 4 copy before anything starts the instance, or run step 5
+   again. If it fails after the removal began, the marker keeps the instance from starting until
+   the job is finished or you go back. To finish, run `pihx <name> initialize --from run --replace`
+   again: with `db-data` gone it restores without asking (`openmrs-data` still exists, so plain
+   `initialize` refuses). To go back, put back the env copy from step 4, then either put back the
+   archived volume (its `RESTORE.txt` says how) or restore step 3's dump with
+   `pihx <name> initialize --from <dump dir> --replace --no-archive`, before any start. Removing the marker only lets `start` create the missing volumes empty
    ([Replacing an existing instance's volumes](#replacing-an-existing-instances-volumes)).
 6. **Compare**, before the first start: `pihx <name> summary --output=after.txt`, then `diff` it
    with the source's fingerprint. `[server]` and `[accounts]` will differ (version, character set,

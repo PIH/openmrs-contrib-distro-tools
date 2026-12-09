@@ -823,6 +823,7 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
     def test_replace_with_empty_set_notes_and_proceeds(self):
         # A run that removed the volumes and then failed: R is gone, and the marker is there.
         del self.volumes["kz_db-data"]
+        self.running = []
         write(self.marker, "archive=none\n")
         status, out, err = self.replace()
         self.assertEqual(status, 0, err)
@@ -831,6 +832,19 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
         self.assertEqual(self.stops(), [])
         self.assertFalse(self.marker.exists())
         self.assertIn("Initialized kz.", out)
+
+    def test_replace_with_nothing_to_replace_refuses_a_running_instance(self):
+        del self.volumes["kz_db-data"]
+        self.running = ["c1"]
+        status, out, err = self.replace()
+        self.assertEqual(status, 1)
+        self.assertIn("nothing to replace, but kz is running", err)
+        self.assertIn("pihx kz stop", err)
+        self.assertIn("Nothing was changed", err)
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.stops(), [])
+        self.assertFalse(any("up" in c for c in self.compose_calls))
+        self.assertNotIn("Initialized", out)
 
     def test_sigterm_runs_cleanup(self):
         original = signal.getsignal(signal.SIGTERM)
