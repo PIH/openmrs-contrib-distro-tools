@@ -353,6 +353,15 @@ point-in-time recovery could use a log of the import, and it would about double 
 needs and slow it. Binary logging resumes at step 7's start, so point-in-time recovery runs from the
 first backup taken after the move.
 
+Nor does the import keep InnoDB's crash safety, which a failed import doesn't need (`initialize`
+removes what it made, and you run it again): the restore runs the server with a 2G redo log
+(`innodb_redo_log_capacity`; 8.4's default is 100M, which makes InnoDB flush pages early to make
+room), without the doublewrite buffer (which writes every page twice), and with the log flushed once
+a second rather than at every commit (`innodb_flush_log_at_trx_commit=2`; the dump commits each
+`INSERT`). On 8.4's defaults, zldmu's 37G import wrote 2.65 TB in its first 51 minutes. These
+override the instance's own settings of the same options, and step 7's start has the instance's own
+again.
+
 `test/integration/dump.bats` restores such a dump and checks that the row counts, functions, views
 and triggers match the source and that a trigger fires. It also covers a `DATETIME` holding
 `0000-00-00 00:00:00`, which 5.6 allowed and the 8.4 options (`NO_ZERO_DATE`, strict mode) don't:

@@ -296,6 +296,30 @@ initialize_from() { # <dump>
     assert_output --partial './mysql-bin.000001'
 }
 
+# A bulk import doesn't need crash safety (a failed one is removed and run again), so initialize
+# relaxes what makes InnoDB write each page many times over; the next start has the defaults.
+@test "on 8.4, initialize imports with a 2G redo log, no doublewrite and no flush per commit; the next start has the defaults" {
+    NAME="$(instance)"
+    create_instance "$NAME" --services=openmrs-db
+    cat "$REPO_ROOT/services/openmrs-db/mysql-8.4.env" >> "$(env_file_of "$NAME" openmrs-db)"
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_OPT_innodb_flush_log_at_trx_commit 1
+    # The dump records the importing server's settings.
+    write_tiny_dump out.sql
+    echo 'CREATE TABLE seen AS SELECT @@innodb_redo_log_capacity AS redo_capacity, @@innodb_doublewrite AS doublewrite,
+              @@innodb_flush_log_at_trx_commit AS flush_at_commit;' >> out.sql
+    run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
+    assert_success
+
+    "$BIN/openmrs-docker" "$NAME" start >/dev/null 2>&1
+    wait_for_mysql "$NAME-openmrs-db" root openmrs
+    run mysql_exec "$NAME-openmrs-db" openmrs 'SELECT redo_capacity, doublewrite, flush_at_commit FROM openmrs.seen'
+    assert_output $'2147483648\tOFF\t2'
+    run mysql_exec "$NAME-openmrs-db" openmrs \
+        'SELECT @@innodb_redo_log_capacity, @@innodb_doublewrite, @@innodb_flush_log_at_trx_commit'
+    assert_output $'104857600\tON\t1'
+}
+
 # What the 8.4 server's strict mode does to the zero-date row once it is loaded.
 @test "on 8.4, a restored zero date can't be written back or newly inserted, but other columns update" {
     local src set_file="$REPO_ROOT/services/openmrs-db/mysql-8.4.env"
