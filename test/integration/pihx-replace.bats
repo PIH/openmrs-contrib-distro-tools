@@ -164,8 +164,7 @@ ENV_WARNING_TEXT="Put back the ones the current volumes were made with before yo
 
 @test "a failed restore keeps the archive and the marker, and start refuses" {
     create_filled openmrs-db,openmrs
-    # A data archive with the wrong password: the restore fails after the removal. (A dump MySQL
-    # rejects doesn't fail it: openmrs-db restarts on an empty database and turns healthy.)
+    # A data archive with the wrong password: the restore fails after the removal.
     dump_source from 2
     make_data_fixture data
     ARCHIVE_PASSWORD=pw "$UTILS/backup-openmrs-data-directory.sh" --volume="$BATS_TEST_TMPDIR/data" \
@@ -188,6 +187,28 @@ ENV_WARNING_TEXT="Put back the ones the current volumes were made with before yo
     assert_output --partial "$NAME's last initialize didn't finish"
     assert_output --partial "$archive/"
     assert_equal "$(volumes)" ""
+    assert_equal "$(running)" ""
+}
+
+@test "a dump MySQL rejects fails the replace after the removal: the marker stays, and start refuses" {
+    create_filled openmrs-db,openmrs
+    mkdir from
+    echo 'THIS IS NOT SQL;' > from/openmrs-db.sql
+    run_replace "$BIN/pihx" "$NAME" "$NAME"$'\nreplace' --from from
+    assert_failure
+    refute_output --partial "Initialized $NAME"
+    assert_output --partial "--replace removed ${NAME}_db-data, and they aren't restored."
+    assert_output --partial "$ENV_WARNING_TEXT"
+    local archive
+    archive=$(archives)
+    assert [ -f "$archive/${NAME}_db-data.tar.gz" ]
+    assert [ -f "$DIR/.initialize-incomplete" ]
+    # The db-data the failed import made is removed again; openmrs-data is kept.
+    assert_equal "$(volumes)" "${NAME}_openmrs-data"
+    run "$BIN/pihx" "$NAME" start
+    assert_failure
+    assert_output --partial "$NAME's last initialize didn't finish"
+    assert_equal "$(volumes)" "${NAME}_openmrs-data"
     assert_equal "$(running)" ""
 }
 

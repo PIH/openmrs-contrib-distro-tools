@@ -37,6 +37,8 @@ services:
         rm -rf "$$STAGING"
 
   openmrs-db:
+    # A failed import should stop, not restart into a half-initialized data directory.
+    restart: "no"
     depends_on:
       restore-mysql-dump-archive:
         condition: service_completed_successfully
