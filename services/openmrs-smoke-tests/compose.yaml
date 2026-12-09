@@ -12,7 +12,9 @@ services:
     environment:
       WEBAPP_URL: http://openmrs:8080/openmrs
       WEBAPP_NAME: openmrs
-      DATABASE_URL: jdbc:mysql://openmrs-db:3306/openmrs
+      # useSSL=false and allowPublicKeyRetrieval: MySQL 8.4 authenticates with caching_sha2_password.
+      # Needs Connector/J 8.x in the smoke-test image; 5.1 ignores both and works only on 5.6.
+      DATABASE_URL: jdbc:mysql://openmrs-db:3306/openmrs?useSSL=false&allowPublicKeyRetrieval=true
       DATABASE_USERNAME: ${OPENMRS_DB_USER}
       DATABASE_PASSWORD: ${OPENMRS_DB_PASSWORD}
       ADMIN_USER_PASSWORD: ${SMOKE_TESTS_ADMIN_PASSWORD}
