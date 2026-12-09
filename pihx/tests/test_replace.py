@@ -911,6 +911,37 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
                 self.assertEqual(self.up_calls(), [])
                 self.assertTrue(self.marker.exists())
 
+    def test_a_change_during_the_planning_steps_is_refused(self):
+        # The snapshot is taken before the sizing, the prepare hooks and the pulls: an edit while
+        # they run (they can take minutes) is caught before the removal.
+        write(self.tools / "services" / "db" / "restore" / "prepare", "")
+        env = self.home / "kz" / "db.env"
+
+        def changing_prepare():
+            write(env, "TAG=prepare\n")
+            return done()
+        self.hooks["prepare"] = changing_prepare
+        status, out, err = self.replace("kz", "replace")
+        self.assertEqual(status, 1)
+        self.assertIn("db.env changed since initialize started", err)
+        self.assertIn("Nothing was deleted", err)
+        self.assert_untouched()
+
+        # The same during the sizing of the replaced volumes, before the prepare hooks (no
+        # archive: the first case's directory is still there).
+        self.hooks["prepare"] = lambda: done()
+        real = self.fake_docker
+
+        def changing_du(argv, **kwargs):
+            if argv[1:2] == ["run"] and "du" in argv:
+                write(env, "TAG=sizing\n")
+            return real(argv, **kwargs)
+        self.fake_docker = changing_du
+        status, out, err = self.replace("kz", "replace", args=["--no-archive"])
+        self.assertEqual(status, 1)
+        self.assertIn("db.env changed since initialize started", err)
+        self.assert_untouched()
+
     def test_replace_with_nothing_to_replace_refuses_a_running_instance(self):
         del self.volumes["kz_db-data"]
         self.running = ["c1"]

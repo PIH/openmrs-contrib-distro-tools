@@ -664,7 +664,14 @@ def plan_restore(inst, folder, label=None, replacing=None):
         raise CliError(f"{label or folder} holds nothing to restore for {inst.name}")
     for choice in choices:
         note(f"{choice.service.name}: {choice.entry}")
+    # With --replace, the files Compose reads as the run began: before the Restore reads the env
+    # files, and before the sizing, the prepare hooks and the pulls, which can take minutes. The
+    # overlays the run uses (Restore.overlays) are known once the entries are chosen.
+    snapshot = None
+    if replacing is not None:
+        snapshot = replace_module.snapshot_env(inst, [o for c in choices for o in c.overlays()])
     restore = Restore(inst, choices)
+    restore.env_snapshot = snapshot
     if replacing is None:
         restore.refuse_existing_volumes()
     else:
@@ -685,7 +692,6 @@ def plan_restore(inst, folder, label=None, replacing=None):
     restore.prepare()
     if replacing is not None:
         replace_module.check_images(restore)
-        restore.env_snapshot = replace_module.snapshot_env(inst, restore.overlays)
         # Before the stop removes the containers that used them.
         restore.replaced_images = replace_module.last_images(inst, restore.env(),
                                                              restore.rset.replace)
