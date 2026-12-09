@@ -296,12 +296,11 @@ An instance managed by Puppet follows the
 Otherwise, in order:
 
 1. **Run `check-mysql-upgrade`, and fix what it reports in the source database.** Run it against a copy
-   first if you'd rather not load the source; the fixes still go into the source before the dump.
+   first if you'd rather not load the source.
    `MYSQL_PASSWORD=<root password> openmrs-utils check-mysql-upgrade --container=<db container>`
-   ([Utilities](utilities.md#the-utilities)). Fix the zero dates (`zero_dates`) before the move, in
-   the source: after it, OpenMRS fails to save such a row. Fix the zero column defaults
-   (`zero_defaults`) too: every later `ALTER TABLE` of such a table fails on 8.4. Repeat until the
-   check you care about reports 0.
+   ([Utilities](utilities.md#the-utilities)). Zero dates (`zero_dates`) and zero column defaults
+   (`zero_defaults`) can instead be fixed on 8.4, at step 7: they load as they were. Fix the rest in the
+   source, and repeat until the check you care about reports 0.
 2. **Stop OpenMRS** on the source, so nothing changes during the move, and fingerprint the source
    ([Checking a restore](#checking-a-restore)).
 3. **Back up the instance** (`pihx <name> backup`, where it has the backups service), **and dump the
@@ -345,12 +344,18 @@ Otherwise, in order:
 6. **Compare**, before the first start: `pihx <name> summary --output=after.txt`, then `diff` it
    with the source's fingerprint. `[server]` and `[accounts]` will differ (version, character set,
    `sql_mode`); `[rows]` and `[objects]` must match.
-7. **`pihx <name> start`.**
+7. **Fix zero dates left in the source**, before the first start, with `pihx <name> openmrs-db sql <
+   <script>`: on 8.4 every `ALTER TABLE` of a table with a zero column default fails, so drop those
+   defaults (all of a table's in one `ALTER`), and set zero dates to `NULL` or a chosen date, with
+   `SET SESSION sql_mode = '';` first in the script. The
+   [Puppet runbook](https://github.com/PIH/mirebalais-puppet/blob/master/docs/docker-migration/runbooks/restore-legacy-into-openmrs-docker.md)
+   ("MySQL 8.4: fix zero dates") has a script that drops every zero column default.
+8. **`pihx <name> start`.**
 
 The import in step 5 writes no binary logs, though 8.4 has them on by default: the restore runs the
 server with `--skip-log-bin` (also when the instance sets `--log-bin`), since no replica or
 point-in-time recovery could use a log of the import, and it would about double the disk the import
-needs and slow it. Binary logging resumes at step 7's start, so point-in-time recovery runs from the
+needs and slow it. Binary logging resumes at step 8's start, so point-in-time recovery runs from the
 first backup taken after the move.
 
 Nor does the import keep InnoDB's crash safety, which a failed import doesn't need (`initialize`
@@ -359,7 +364,7 @@ removes what it made, and you run it again): the restore runs the server with a 
 room), without the doublewrite buffer (which writes every page twice), and with the log flushed once
 a second rather than at every commit (`innodb_flush_log_at_trx_commit=2`; the dump commits each
 `INSERT`). On 8.4's defaults, zldmu's 37G import wrote 2.65 TB in its first 51 minutes. These
-override the instance's own settings of the same options, and step 7's start has the instance's own
+override the instance's own settings of the same options, and step 8's start has the instance's own
 again.
 
 `test/integration/dump.bats` restores such a dump and checks that the row counts, functions, views
