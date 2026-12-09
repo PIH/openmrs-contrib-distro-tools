@@ -6,12 +6,15 @@ import contextlib
 import functools
 import json
 import os
+import shutil
+import signal
 import subprocess
 from pathlib import Path
 from unittest import mock
 
 from pihx import compose, instance, services
 from pihx.commands import CliError, initialize, replace
+from pihx.tests import test_initialize
 from pihx.tests.fixtures import TempDirTest, add_service, two_service_instance, write
 
 TOOLS = Path(__file__).resolve().parents[2]
@@ -468,3 +471,325 @@ class ChecksTest(ReplaceSetTest):
             found = replace.last_images(restore.inst, restore.env(),
                                         ["kz_db-data", "kz_openmrs-data"])
         self.assertEqual(found, {"kz_db-data": "mysql:8.4", "kz_openmrs-data": None})
+
+
+# --- the flow: list, confirm, archive, remove, restore ---------------------------------------------
+
+ENV_WARNING = ("Its env files are as you left them, which may already hold settings for the new "
+               "source (e.g. a new image tag). Put back the ones the current volumes were made "
+               "with before you start it.")
+
+
+class ReplaceFlowTest(test_initialize.InitializeCommandTest):
+    """initialize --replace from the command line, on the fixture checkout's db (its own container
+    mounts db-data; its dump overlay runs it, and an unpack container with a db-init staging
+    volume), with Docker, Compose and the typed answers faked."""
+
+    def setUp(self):
+        super().setUp()
+        db = self.tools / "services" / "db"
+        write(db / "compose.yaml",
+              "services:\n  db:\n    image: alpine\n    volumes: [db-data:/d]\n"
+              "volumes:\n  db-data:\n    external: true\n    name: kz_db-data\n")
+        write(db / "restore" / "dump.yaml",
+              "services:\n  db: {}\n  unpack:\n    image: alpine\n    volumes: [db-init:/t]\n"
+              "volumes:\n  db-init:\n")
+        self.config = {"services": {"db": {"volumes": [
+            {"type": "volume", "source": "db-data", "target": "/d"}]}},
+            "volumes": {"db-data": {"name": "kz_db-data", "external": True}}}
+        # name -> labels
+        self.volumes = {"kz_db-data": {"pihx.instance": "kz"},
+                        "kz_backups": {"pihx.instance": "kz"},
+                        "kz_petl-data": {"pihx.instance": "kz"}}
+        self.running = ["c1"]
+        # volume -> "<container>\t<project>" lines of the containers that use it
+        self.users = {}
+        self.marker = self.home / "kz" / ".initialize-incomplete"
+        # Whether the marker was there at each `volume rm`.
+        self.marker_at_rm = []
+        self.set_env({"DISK_SPACE_FREE_KB": "100000000"})
+        self.answers = []
+        self.prompts = []
+
+    def fake_docker(self, argv, **kwargs):
+        if argv[0] == "tar":
+            return done()
+        if argv[0] != "docker":
+            return super().fake_docker(argv, **kwargs)
+        args = argv[1:]
+        self.docker_calls.append(args)
+        if args[:2] == ["volume", "ls"]:
+            wanted = [a[len("label="):].split("=", 1) for a in args if a.startswith("label=")]
+            return done("".join(f"{n}\n" for n, labels in sorted(self.volumes.items())
+                                if all(labels.get(k) == v for k, v in wanted)))
+        if args[:2] == ["volume", "inspect"]:
+            return done(returncode=0 if args[2] in self.volumes else 1)
+        if args[:2] == ["volume", "rm"]:
+            self.marker_at_rm.append(self.marker.exists())
+            for name in args[2:]:
+                self.volumes.pop(name, None)
+            return done()
+        if args[:2] == ["volume", "create"]:
+            self.volumes[args[-1]] = {"pihx.instance": "kz"}
+            return done()
+        if args[:2] == ["ps", "-a"] and "--format" in args:
+            volume = args[args.index("--filter") + 1][len("volume="):]
+            return done(self.users.get(volume, ""))
+        if args[:2] == ["ps", "-q"]:
+            return done("".join(f"{c}\n" for c in self.running))
+        if args[:1] == ["run"] and "du" in args:
+            return done("2048\t/v\n")
+        if args[:1] == ["run"] and "-czf" in args:
+            kwargs["stdout"].write(b"archive")
+            return subprocess.CompletedProcess([], 0, stdout=None, stderr=b"")
+        if args[:1] == ["run"]:
+            return done("1024\n")
+        if args[:1] == ["wait"]:
+            return done("0\n")
+        return done()
+
+    def ask(self, prompt):
+        self.prompts.append(prompt)
+        if not self.answers:
+            raise EOFError()
+        answer = self.answers.pop(0)
+        return answer() if callable(answer) else answer
+
+    def replace(self, *answers, args=()):
+        """initialize --from <folder> --replace <args>, answering <answers> (a callable is called
+        for its answer), then the end of input. Returns (status, stdout, stderr)."""
+        self.answers = list(answers)
+
+        def fake_run(compose_self, *a, **kwargs):
+            self.compose_calls.append(a)
+            if "--images" in a:
+                return done("alpine:3.21\n")
+            if "config" in a:
+                return done(json.dumps(self.config))
+            if "stop" in a:
+                self.running = []
+            return done()
+        with mock.patch.object(compose.Compose, "run", fake_run), \
+                mock.patch.object(initialize.subprocess, "run", self.fake_docker), \
+                mock.patch("builtins.input", self.ask):
+            return test_initialize.run(["kz", "initialize", "--from", str(self.folder),
+                                        "--replace", *args])
+
+    def archives(self):
+        return sorted(p for p in self.home.iterdir() if ".replaced-" in p.name)
+
+    def stops(self):
+        """The graceful stop's calls (not the restore's own `down`)."""
+        return [c for c in self.compose_calls if "stop" in c or "--remove-orphans" in c]
+
+    def assert_untouched(self):
+        self.assertEqual(self.removed_volumes(), [])
+        self.assertIn("kz_db-data", self.volumes)
+        self.assertFalse(self.marker.exists())
+
+    def assert_no_bare_start(self, *texts):
+        for text in texts:
+            self.assertNotIn("'pihx kz start'", text)
+
+    def test_wrong_name_changes_nothing_and_warns_about_env(self):
+        status, out, err = self.replace("kx")
+        self.assertEqual(status, 1)
+        self.assertEqual(len(self.prompts), 1)
+        self.assertIn("kz", self.prompts[0])
+        self.assertIn("nothing was changed", err)
+        self.assertIn(ENV_WARNING, err)
+        self.assert_no_bare_start(out, err)
+        self.assertEqual(self.stops(), [])
+        self.assertEqual(self.archives(), [])
+        self.assertFalse(any("-czf" in c for c in self.docker_calls))
+        self.assert_untouched()
+        # The list came first: what goes, what stays, and where the archive goes.
+        self.assertIn("kz_db-data", out)
+        self.assertIn("kz_backups", out)
+        self.assertIn(f"{self.home}/kz.replaced-", out)
+
+    def test_eof_at_either_prompt_stops(self):
+        for answers, outcome in [((), "nothing was changed"), (("",), "nothing was changed"),
+                                 (("kz",), "nothing was deleted"),
+                                 (("kz", ""), "nothing was deleted")]:
+            with self.subTest(answers=answers):
+                self.compose_calls.clear()
+                self.prompts.clear()
+                for folder in self.archives():
+                    shutil.rmtree(folder)
+                self.running = ["c1"]
+                status, out, err = self.replace(*answers)
+                self.assertEqual(status, 1)
+                self.assertIn(outcome, err)
+                self.assertIn(ENV_WARNING, err)
+                self.assert_no_bare_start(out, err)
+                self.assert_untouched()
+                if len(answers) < 1 or answers[0] != "kz":
+                    self.assertEqual(self.stops(), [])
+
+    def test_entry_refusal_comes_before_any_prompt(self):
+        write(self.folder / "before.txt", "")
+        status, _, err = self.replace("kz", "replace")
+        self.assertEqual(status, 1)
+        self.assertIn("before.txt", err)
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.stops(), [])
+        self.assert_untouched()
+
+    def test_already_stopped_instance(self):
+        self.running = []
+        status, out, err = self.replace("kz", "replace")
+        self.assertEqual(status, 0, err)
+        self.assertIn("isn't running", out)
+        self.assertNotIn("is running", out)
+        self.assertEqual(self.removed_volumes(), [["kz_db-data"]])
+
+    def test_not_typing_replace_keeps_archive_and_volumes(self):
+        status, out, err = self.replace("kz", "no")
+        self.assertEqual(status, 1)
+        self.assertIn("nothing was deleted", err)
+        self.assertIn(ENV_WARNING, err)
+        self.assert_no_bare_start(out, err)
+        self.assert_untouched()
+        # Stopped gracefully, then its containers removed.
+        self.assertIn(("--profile", "*", "stop", "-t", "300"), self.compose_calls)
+        [folder] = self.archives()
+        self.assertTrue((folder / "kz_db-data.tar.gz").is_file())
+        self.assertIn("pihx kz initialize --replace", (folder / "RESTORE.txt").read_text())
+        self.assertIn(str(folder), err)
+
+    def test_no_archive_skips_destination_and_write_but_keeps_both_prompts(self):
+        status, out, err = self.replace("kz", "replace", args=["--no-archive"])
+        self.assertEqual(status, 0, err)
+        self.assertEqual(len(self.prompts), 2)
+        self.assertIn("replace", self.prompts[1])
+        self.assertEqual(self.archives(), [])
+        self.assertFalse(any("-czf" in c for c in self.docker_calls))
+        self.assertIn("--no-archive", out)
+        self.assertIn("weren't archived", out)
+        self.assertEqual(self.removed_volumes(), [["kz_db-data"]])
+
+    def test_env_change_after_prompt_refuses_before_removal(self):
+        def change():
+            write(self.home / "kz" / "db.env", "TAG=other\n")
+            return "replace"
+        status, out, err = self.replace("kz", change)
+        self.assertEqual(status, 1)
+        self.assertIn("db.env changed since initialize started", err)
+        self.assertIn("Nothing was deleted", err)
+        self.assertIn(ENV_WARNING, err)
+        self.assert_no_bare_start(out, err)
+        self.assert_untouched()
+
+    def test_marker_written_before_removal_and_cleared_on_success(self):
+        # An earlier failed run's staging volume goes too, unarchived.
+        self.volumes["kz_db-init"] = {"com.docker.compose.project": "kz"}
+        status, out, err = self.replace("kz", "replace")
+        self.assertEqual(status, 0, err)
+        # Exactly the replaced and staging volumes, never the backups volume or another
+        # service's.
+        self.assertEqual(self.removed_volumes()[0], ["kz_db-data", "kz_db-init"])
+        self.assertTrue(self.marker_at_rm[0])
+        self.assertFalse(any("kz_backups" in r or "kz_petl-data" in r
+                             for r in self.removed_volumes()))
+        self.assertIn("kz_backups", self.volumes)
+        self.assertFalse(self.marker.exists())
+        [folder] = self.archives()
+        self.assertTrue((folder / "kz_db-data.tar.gz").is_file())
+        self.assertFalse((folder / "kz_db-init.tar.gz").exists())
+        self.assertIn(
+            f"Initialized kz, replacing kz_db-data; the replaced volumes are archived in {folder}/. "
+            "Keep kz's env files from being changed by whatever manages them until its new "
+            "settings are there, then start it with 'pihx kz start'.", out)
+        # db-data is made again for the restore.
+        self.assertIn("kz_db-data", self.volumes)
+
+    def test_failed_restore_keeps_marker_and_names_archive(self):
+        write(self.tools / "services" / "db" / "restore" / "finish", "")
+        self.hooks["finish"] = lambda: done(returncode=1)
+        for args in ([], ["--no-archive"]):
+            with self.subTest(args=args):
+                self.volumes["kz_db-data"] = {"pihx.instance": "kz"}
+                self.marker.unlink(missing_ok=True)
+                status, out, err = self.replace("kz", "replace", args=args)
+                self.assertEqual(status, 1)
+                self.assertIn("db: restore/finish failed", err)
+                self.assertTrue(self.marker.exists())
+                # The restore's new db-data is cleaned up.
+                self.assertNotIn("kz_db-data", self.volumes)
+                self.assertIn("kz_backups", self.volumes)
+                self.assertIn("kz_db-data", err)
+                self.assertIn(ENV_WARNING, err)
+                self.assert_no_bare_start(out, err)
+                if args:
+                    self.assertIn("your own backup", err)
+                else:
+                    self.assertIn(f"{self.archives()[-1]}/", err)
+                    self.assertIn("RESTORE.txt", err)
+
+    def test_partial_removal_names_what_is_left_and_keeps_the_marker(self):
+        self.volumes["kz_db-init"] = {"com.docker.compose.project": "kz"}
+        real = self.fake_docker
+
+        def stuck(argv, **kwargs):
+            result = real(argv, **kwargs)
+            if argv[1:3] == ["volume", "rm"]:
+                self.volumes["kz_db-init"] = {}
+            return result
+        self.fake_docker = stuck
+        status, out, err = self.replace("kz", "replace")
+        self.assertEqual(status, 1)
+        self.assertIn("kz_db-init", err)
+        self.assertIn("--no-archive", err)
+        self.assertTrue(self.marker.exists())
+        self.assertIn(ENV_WARNING, err)
+        self.assert_no_bare_start(out, err)
+        self.assertFalse(any("up" in c for c in self.compose_calls))
+
+    def test_replace_with_empty_set_notes_and_proceeds(self):
+        # A run that removed the volumes and then failed: R is gone, and the marker is there.
+        del self.volumes["kz_db-data"]
+        write(self.marker, "archive=none\n")
+        status, out, err = self.replace()
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.prompts, [])
+        self.assertIn("nothing to replace", err)
+        self.assertEqual(self.stops(), [])
+        self.assertFalse(self.marker.exists())
+        self.assertIn("Initialized kz.", out)
+
+    def test_sigterm_runs_cleanup(self):
+        original = signal.getsignal(signal.SIGTERM)
+
+        def terminated(restore):
+            # Never the real default: it would end the test run.
+            if signal.getsignal(signal.SIGTERM) in (signal.SIG_DFL, original):
+                raise AssertionError("no SIGTERM handler installed")
+            os.kill(os.getpid(), signal.SIGTERM)
+        with mock.patch.object(initialize.Restore, "run", terminated):
+            status, _, err = self.replace("kz", "replace")
+        self.assertEqual(status, 130, err)
+        # The cleanup ran: the restore's containers and new volumes are removed.
+        self.assertIn(("down",), self.compose_calls)
+        self.assertNotIn("kz_db-data", self.volumes)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(signal.getsignal(signal.SIGTERM), original)
+
+    def test_archive_to_inside_from_is_refused(self):
+        inside = self.folder / "archive"
+        for target in (self.folder, inside):
+            with self.subTest(target=target):
+                target.mkdir(exist_ok=True)
+                self.set_env({"DISK_SPACE_FREE_KB": "100000000", "PIHX_TO": str(target)})
+                status, _, err = self.replace("kz", "replace", args=[f"--archive-to={target}"])
+                self.assertEqual(status, 1)
+                self.assertIn("--archive-to", err)
+                self.assertIn("--from", err)
+                self.assertEqual(self.prompts, [])
+                self.assert_untouched()
+
+
+# InitializeCommandTest's own tests run in test_initialize, not again here.
+for _name in [n for n in vars(test_initialize.InitializeCommandTest) if n.startswith("test_")]:
+    if _name not in vars(ReplaceFlowTest):
+        setattr(ReplaceFlowTest, _name, None)

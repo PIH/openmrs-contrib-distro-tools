@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ from pihx import images as images_module
 from pihx import volumes as volumes_module
 from pihx import services as services_module
 from pihx.commands import CliError
+from pihx.commands import replace as replace_module
 from pihx.commands.instance_cmds import tools_dir
 
 USAGE = ("usage: pihx <instance> initialize --from <dir> | --from-image <image> [--pull] "
@@ -425,6 +427,24 @@ class Restore:
                     self.extra[name] = os.environ[name]
         self.data = {o: services_module.read_overlay(o) for o in self.overlays}
         self.compose = self._compose()
+        # With --replace, what plan_restore finds: the ReplaceSet; the replaced volumes' sizes
+        # ({volume: KiB}) and each service's least need from them; the env files as the checks
+        # saw them; and the image each replaced volume was last used with.
+        self.rset = None
+        self.replaced_kb = {}
+        self.minimum_kb = {}
+        self.env_snapshot = None
+        self.replaced_images = {}
+
+    def check_disk_space(self, archive_kb=0):
+        """check_space for this run. With --replace, each service needs at least what its replaced
+        volumes hold, their removal frees that, and an archive of <archive_kb> not yet written is
+        taken from what is free."""
+        if self.rset is None:
+            check_space(self.env(), self.images, self.choices)
+            return
+        check_space(self.env(), self.images, self.choices, minimum_kb=self.minimum_kb,
+                    freed_kb=sum(self.replaced_kb.values()), archive_kb=archive_kb)
 
     def _compose(self):
         return compose_module.Compose(self.inst, extra_files=self.overlays, extra_env=self.extra)
@@ -606,21 +626,53 @@ def _leftovers(volumes):
     return text
 
 
-def restore_folder(inst, folder, label=None):
-    """Restores <inst>'s services from the entries in <dir> (named <label> in messages). The
-    caller holds the instance lock."""
+def plan_restore(inst, folder, label=None, replacing=None):
+    """Chooses the entries in <dir> (named <label> in messages) and checks everything that can be
+    checked before anything changes; returns the Restore. Without --replace (<replacing> None), a
+    volume the restore would fill that exists already is refused first, before any check, hook
+    or pull. With it (<replacing>, the replace.Options), the volumes it replaces are found and
+    checked instead (Restore.rset), and so is what else must hold before they go: no other
+    container uses them, the room for the restore (and the archive), the images, and the files
+    Compose reads, snapshotted."""
     choices = choose(inst, folder, _entries(folder), label)
     if not choices:
         raise CliError(f"{label or folder} holds nothing to restore for {inst.name}")
     for choice in choices:
         note(f"{choice.service.name}: {choice.entry}")
     restore = Restore(inst, choices)
-    restore.refuse_existing_volumes()
+    if replacing is None:
+        restore.refuse_existing_volumes()
+    else:
+        restore.rset = replace_module.replace_set(restore, list_volumes(restore.env()))
+        replace_module.check_in_use(inst, restore.env(),
+                                    restore.rset.replace + restore.rset.staging)
     check_entries(restore.env(), restore.images, choices)
-    check_space(restore.env(), restore.images, choices)
+    if replacing is None:
+        check_space(restore.env(), restore.images, choices)
+    else:
+        restore.replaced_kb = replace_module.replaced_sizes(restore, restore.rset)
+        restore.minimum_kb = replace_module.space_minimums(restore, restore.rset,
+                                                           restore.replaced_kb)
+        # The archive isn't written yet: what it holds, uncompressed, is the most it can take.
+        archive_kb = 0 if replacing.no_archive else sum(restore.replaced_kb.values())
+        restore.check_disk_space(archive_kb=archive_kb)
     restore.prepare()
-    # Before anything is created: a failed listing stops here, so cleanup never takes another
-    # service's volumes (e.g. petl-data) for new ones.
+    if replacing is not None:
+        replace_module.check_images(restore)
+        restore.env_snapshot = replace_module.snapshot_env(inst, restore.overlays)
+        # Before the stop removes the containers that used them.
+        restore.replaced_images = replace_module.last_images(inst, restore.env(),
+                                                             restore.rset.replace)
+    return restore
+
+
+def execute_restore(inst, restore):
+    """Fills the volumes as <restore> plans: creates them, runs the overlays, then the finish
+    hooks. On failure (or an interrupt) it removes what it made, and puts the env files back."""
+    # Taken here, after any --replace removal, not in the plan: the replaced volumes, made again by
+    # this run, then count as new, so a failure cleans them up too (M6). And before anything is
+    # created: a failed listing stops here, so cleanup never takes another service's volumes (e.g.
+    # petl-data) for new ones.
     before = restore.project_volumes()
     env_files = {p: p.read_bytes() for p in inst.dir.glob("*.env")}
     # An overlay may run one of this repo's images (e.g. backup-tools): here, or built, before anything
@@ -676,6 +728,39 @@ def restore_folder(inst, folder, label=None):
                        "removed.") from None
 
 
+def restore_folder(inst, folder, label=None, replace=None):
+    """Restores <inst>'s services from the entries in <dir> (named <label> in messages); with
+    <replace> (replace.Options, for --replace), in place of the volumes they have. The caller holds
+    the instance lock. Returns the message for a replace's success, or None."""
+    if replace is not None:
+        replace_module.refuse_archive_in_source(replace, folder)
+    restore = plan_restore(inst, folder, label, replace)
+    rset = restore.rset
+    if rset is None or not (rset.replace or rset.staging):
+        if rset is not None:
+            note(f"--replace: nothing to replace (none of the volumes the source fills exists); "
+                 f"initializing {inst.name} as usual.")
+        execute_restore(inst, restore)
+        # One a --replace left (its volumes removed, and not restored) is done with.
+        instance_module.clear_incomplete_marker(inst)
+        return None
+    archive = replace_module.run(inst, restore, rset, replace)
+    try:
+        replace_module.check_env_unchanged(inst, restore.env_snapshot, "before the restore",
+                                           outcome="Nothing was restored.")
+        execute_restore(inst, restore)
+    except BaseException as e:
+        text = replace_module.after_removal(inst, rset, archive)
+        if not isinstance(e, Exception):
+            note(text)
+            raise
+        raise CliError(f"{e} {text}") from None
+    instance_module.clear_incomplete_marker(inst)
+    if not rset.replace:
+        return None
+    return replace_module.success(inst, rset, archive)
+
+
 # --- seed images ----------------------------------------------------------------------------------
 
 def _pull_seed(image, env, pull):
@@ -723,14 +808,18 @@ class SeedError(CliError):
     say what such a seed probably is)."""
 
 
-def restore_image(inst, image, pull=False):
+def restore_image(inst, image, pull=False, replace=None):
     """Restores <inst>'s services from <image>'s /seed directory, copied into a temporary directory,
-    pulling it first if it isn't here, or with <pull>. The caller holds the instance lock."""
+    pulling it first if it isn't here, or with <pull>; with <replace> (replace.Options), in place of
+    the volumes they have, its prompts asked while the copy exists, so it is removed however they
+    end. The caller holds the instance lock. Returns what restore_folder does."""
     env = compose_module.Compose(inst).environment()
     pulled = _pull_seed(image, env, pull)
     folder = _copy_seed(inst, image, env)
+    if replace is not None:
+        replace = dataclasses.replace(replace, seed_image=image)
     try:
-        restore_folder(inst, folder, label=f"{image}:{SEED_DIR}")
+        message = restore_folder(inst, folder, label=f"{image}:{SEED_DIR}", replace=replace)
     except EntryError as e:
         held = ", ".join(sorted(os.listdir(folder))) or "nothing"
         raise SeedError(f"{image} isn't a seed this version restores: its {SEED_DIR} holds "
@@ -741,19 +830,36 @@ def restore_image(inst, image, pull=False):
     # locally, and maybe in no registry).
     if pulled and _docker(env, "image", "rm", image).returncode == 0:
         note(f"Removed {image}, pulled for this command")
+    return message
+
+
+def _interrupted(signum, frame):
+    raise KeyboardInterrupt
+
+
+# A hangup (an SSH session dropped) or a TERM: turned into an interrupt, so the cleanup of a failed
+# restore runs. A KILL can't be caught; the marker of a --replace is there for that.
+CAUGHT_SIGNALS = (signal.SIGHUP, signal.SIGTERM)
 
 
 def cmd_initialize(name, args):
     parsed = _parse_args(name, args)
     option, value, pull = parsed.option, parsed.value, parsed.pull
+    replace = None
     if parsed.replace:
-        # Parsed so the options are checked, but nothing replaces volumes yet.
-        raise CliError("--replace isn't implemented yet")
+        replace = replace_module.Options(archive_to=parsed.archive_to,
+                                         no_archive=parsed.no_archive)
     inst = instance_module.open(instance_module.home(), name, tools=tools_dir())
-    with lock.hold(inst, lock.wait_seconds(), command="initialize"):
-        if option == "--from":
-            restore_folder(inst, from_folder(value))
-        else:
-            restore_image(inst, value, pull)
-    print(f"Initialized {name}.")
+    previous = {s: signal.signal(s, _interrupted) for s in CAUGHT_SIGNALS}
+    try:
+        with lock.hold(inst, lock.wait_seconds(), command="initialize"):
+            if option == "--from":
+                message = restore_folder(inst, from_folder(value), replace=replace)
+            else:
+                message = restore_image(inst, value, pull, replace=replace)
+    finally:
+        for s, handler in previous.items():
+            # None: a handler not set from Python, which can't be put back; the default stands in.
+            signal.signal(s, signal.SIG_DFL if handler is None else handler)
+    print(message or f"Initialized {name}.")
     return 0

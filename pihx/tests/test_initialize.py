@@ -415,6 +415,25 @@ class InitializeCommandTest(InitializeTest):
         self.assertEqual(self.removed_volumes(), [])
         self.assertEqual(self.up_calls(), [])
 
+    def test_plain_initialize_still_refuses_before_checks(self):
+        # M1: without --replace, an existing volume is refused before any check, hook or pull.
+        self.existing_volumes = {"kz_db-data"}
+        with mock.patch.object(initialize, "check_entries") as check_entries, \
+                mock.patch("builtins.input") as typed:
+            status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("kz_db-data already exists", err)
+        check_entries.assert_not_called()
+        typed.assert_not_called()
+        self.assertEqual(self.up_calls(), [])
+
+    def test_plain_initialize_clears_a_marker_on_success(self):
+        # Finishing what an initialize --replace left: its volumes are gone, so no --replace.
+        marker = write(self.home / "kz" / ".initialize-incomplete", "archive=none\n")
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 0, err)
+        self.assertFalse(marker.exists())
+
     def test_an_empty_directory_is_an_error(self):
         (self.home / "empty").mkdir()
         status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.home / "empty"))

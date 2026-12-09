@@ -8,19 +8,24 @@ restore services that have no entry and the backups volume. What is removed is d
 doubtful volume is a refusal before anything changes, never left out quietly.
 
 And the checks it runs before anything is stopped or deleted (volumes in use elsewhere, space,
-images, env files), with what it records of the old volumes (their last image)."""
+images, env files), with what it records of the old volumes (their last image); then the flow
+from the list to the removal (run), which initialize's restore_folder calls between its plan and
+the restore itself."""
 
 import dataclasses
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 from pihx import compose as compose_module
+from pihx import instance as instance_module
 from pihx import images as images_module
 from pihx import services as services_module
 from pihx import volumes as volumes_module
 from pihx.commands import CliError
 from pihx.commands import archive as archive_module
+from pihx.commands import destroy as destroy_module
 
 # The label Compose gives the volumes it creates (e.g. a restore's staging volume).
 PROJECT_LABEL = "com.docker.compose.project"
@@ -299,16 +304,16 @@ def snapshot_env(inst, overlays=()):
     return {p: _read(p) for p in sorted(set(_settings_files(inst)) | set(map(Path, overlays)))}
 
 
-def check_env_unchanged(inst, snapshot, when):
+def check_env_unchanged(inst, snapshot, when, outcome="Nothing was deleted."):
     """Refuses if any file Compose reads for <inst>, or any file in <snapshot> (the overlays), was
     edited, added or removed since <snapshot>: the checks were made against those settings, and
     whatever changed them (e.g. configuration management, not held) would start the instance on
-    the old ones once the lock is released."""
+    the old ones once the lock is released. <outcome> ends the message: what the refusal leaves."""
     now = {p: _read(p) for p in set(_settings_files(inst)) | set(snapshot)}
     for path in sorted(set(snapshot) | set(now)):
         if snapshot.get(path) != now.get(path):
             raise CliError(f"{path} changed since initialize started ({when}): something else is "
-                           f"managing {inst.name}'s files (hold it first). Nothing was deleted.")
+                           f"managing {inst.name}'s files (hold it first). {outcome}")
 
 
 def last_images(inst, env, volumes):
@@ -326,3 +331,240 @@ def last_images(inst, env, volumes):
         if inspected.returncode == 0 and inspected.stdout.strip():
             found[volume] = inspected.stdout.strip()
     return found
+
+
+# --- the flow: list, confirm, stop, archive, confirm, remove -----------------------------------
+
+# From the list on, every message that stops it says this, and none prints a bare start: the
+# operator has usually set the new source's settings (e.g. an image tag) already, and the old
+# volumes would start on them.
+ENV_WARNING = ("Its env files are as you left them, which may already hold settings for the new "
+               "source (e.g. a new image tag). Put back the ones the current volumes were made "
+               "with before you start it.")
+
+
+@dataclasses.dataclass
+class Options:
+    """--replace's options: <archive_to>, the directory the launcher resolved for --archive-to
+    (None: the default, $PIHX_HOME/<instance>.replaced-<time>); <no_archive>, --no-archive;
+    <seed_image>, the image a --from-image run restores from, for the list."""
+    archive_to: str = None
+    no_archive: bool = False
+    seed_image: str = None
+
+
+def refuse_archive_in_source(options, folder):
+    """Refuses an --archive-to equal to or inside the source directory, before anything is asked:
+    the archive would become an entry of the source (and a re-run would choke on it)."""
+    if options.archive_to is None:
+        return
+    archive = Path(os.path.realpath(options.archive_to))
+    source = Path(os.path.realpath(folder))
+    if archive == source or source in archive.parents:
+        raise CliError(f"--archive-to {archive} is inside --from {source}: give a directory "
+                       "outside the source. Nothing was changed.")
+
+
+def destination(inst, options):
+    """The archive's Destination (not made yet): --archive-to's directory, which the launcher made
+    or found empty, or the default $PIHX_HOME/<instance>.replaced-<time>."""
+    if options.archive_to is None:
+        stamp = archive_module.timestamp()[0]
+        return archive_module.Destination(instance_module.home() / f"{inst.name}.replaced-{stamp}")
+    path = Path(options.archive_to)
+    if not path.is_dir():
+        raise CliError(f"--archive-to: {path} isn't a directory. Nothing was changed.")
+    # One the launcher made for this run is removed again if the archive fails.
+    return archive_module.Destination(path, existing=True,
+                                      owned=os.environ.get("PIHX_TO_CREATED") == "1")
+
+
+def _without_outcome(error):
+    """<error>'s message without the "Nothing was changed/deleted." a check ends with, for a
+    caller that says itself what state things are in."""
+    text = str(error)
+    for ending in (" Nothing was changed.", " Nothing was deleted."):
+        text = text.removesuffix(ending)
+    return text
+
+
+def _refuse_unsafe(inst, rset):
+    """A last guard before anything is asked: replace_set never puts these in what is removed."""
+    doomed = set(rset.replace) | set(rset.staging)
+    backups = volumes_module.backups_volume(inst.name)
+    if backups in doomed or doomed & set(rset.kept):
+        raise CliError(f"--replace would remove {backups} or a volume it keeps; refusing. "
+                       "Nothing was changed.")
+
+
+def _print_list(inst, restore, rset, options, dest, running, staging_kb):
+    name = inst.name
+    width = max([len(v) for v in rset.replace + rset.staging + rset.kept] + [9])
+    if running:
+        state = f"{name} is running: it is stopped first (its containers removed, not its volumes)."
+    else:
+        state = f"{name} isn't running (its containers are removed first, not its volumes)."
+    print(f"initialize --replace restores {name} from the source in place of its volumes. {state} "
+          "It removes:")
+    for v in rset.replace:
+        print(f"  replace  {v:<{width}}  {volumes_module.human(restore.replaced_kb[v])}")
+    for v in rset.staging:
+        print(f"  staging  {v:<{width}}  {volumes_module.human(staging_kb[v])}  (an earlier "
+              "failed run's; not archived)")
+    if rset.kept:
+        print("It keeps:")
+        for v in rset.kept:
+            print(f"  kept     {v}")
+    if dest is None:
+        print("No archive (--no-archive): nothing of the removed volumes is kept; the way back is "
+              "your own backup.")
+    else:
+        print(f"It archives the replaced volumes to {dest.path}/ first.")
+    if options.seed_image:
+        print(f"The source is the seed image {options.seed_image} (its /seed directory).")
+    print(ENV_WARNING)
+
+
+def run(inst, restore, rset, options):
+    """initialize --replace from the list to the removal, on the planned <restore> and its
+    ReplaceSet <rset>: lists what goes, asks for the instance's name, stops the instance gracefully,
+    archives <rset>.replace (unless --no-archive), asks for `replace`, checks again that nothing
+    changed, writes the marker, and removes exactly <rset>.replace and <rset>.staging -- never
+    <rset>.kept. Anything that stops it before the removal deletes nothing. Returns the archive's
+    directory, or None without one. The caller holds the lock."""
+    name = inst.name
+    compose = restore.base
+    _refuse_unsafe(inst, rset)
+    dest = None if options.no_archive else destination(inst, options)
+    image = archive_module.alpine_image(inst)
+    staging_kb = {v: archive_module.size_kb(compose, image, v) for v in rset.staging}
+    running = archive_module.running_containers(inst, compose)
+    _print_list(inst, restore, rset, options, dest, running, staging_kb)
+
+    if dest is None:
+        answer = destroy_module.ask(f"Type the instance's name ({name}) to stop it (no archive "
+                                    "is made): ")
+    else:
+        answer = destroy_module.ask(f"Type the instance's name ({name}) to stop it and archive "
+                                    "the volumes it replaces: ")
+    if answer != name:
+        raise CliError(f"initialize --replace stopped: nothing was changed. {ENV_WARNING}")
+
+    if dest is not None:
+        try:
+            dest.make()
+        except CliError as e:
+            hint = ""
+            if options.archive_to is None and not os.access(dest.path.parent, os.W_OK):
+                hint = (f" ({dest.path.parent} isn't writable, as on a Puppet-managed host: "
+                        "give --archive-to=<dir>, or --no-archive if you have a backup of your "
+                        "own)")
+            raise CliError(f"{e}{hint}. {ENV_WARNING}") from None
+        try:
+            archive_module.check_space(dest, sum(restore.replaced_kb[v] for v in rset.replace))
+        except BaseException as e:
+            dest.discard()
+            if not isinstance(e, Exception):
+                raise
+            raise CliError(f"{e} {ENV_WARNING}") from None
+
+    stopped = f"{name} is stopped"
+    try:
+        destroy_module.graceful_stop(inst, compose)
+    except BaseException as e:
+        if dest is not None:
+            dest.discard()
+        if not isinstance(e, Exception):
+            raise
+        raise CliError(f"{e}. Nothing was deleted; {name} may be stopped. {ENV_WARNING}") \
+            from None
+    if dest is not None:
+        _, taken = archive_module.timestamp()
+        try:
+            kb = archive_module.write(inst, compose, image, rset.replace, dest, taken,
+                                      archive_module.REPLACE_COMMAND,
+                                      replaced_images=restore.replaced_images)
+        except BaseException as e:
+            if not isinstance(e, Exception):
+                raise
+            raise CliError(f"{e}. Nothing was deleted, and the incomplete archive is removed; "
+                           f"{stopped}. {ENV_WARNING}") from None
+        print(f"Archived {', '.join(rset.replace) or 'no volumes'} to {dest.path}/ "
+              f"({volumes_module.human(kb)}); {archive_module.RESTORE_FILE} there says how to "
+              "put them back.")
+        stopped += f", and the archive is kept in {dest.path}/"
+    else:
+        print(f"Stopped {name}. No archive was made: once removed, nothing of the volumes is "
+              "kept.")
+
+    doomed = rset.replace + rset.staging
+    answer = destroy_module.ask(f"Type replace to remove {', '.join(doomed)} and restore {name} "
+                                "from the source: ")
+    if answer != "replace":
+        raise CliError(f"initialize --replace stopped: nothing was deleted. {stopped}. "
+                       f"{ENV_WARNING}")
+
+    # Since the plan: the operator's (or configuration management's) edits, a container started
+    # on the volumes, and the free space may all have changed while the prompts waited.
+    try:
+        check_env_unchanged(inst, restore.env_snapshot, "before the removal")
+        check_in_use(inst, restore.env(), doomed)
+        # The archive is on disk now, so the free space measured already counts it.
+        restore.check_disk_space(archive_kb=0)
+    except CliError as e:
+        raise CliError(f"{_without_outcome(e)} Nothing was deleted; {stopped}. {ENV_WARNING}") \
+            from None
+
+    # Before the removal: from here until the restore succeeds, start, update and run-service
+    # refuse, since they would create the missing volumes empty.
+    instance_module.write_incomplete_marker(inst, dest.path if dest is not None else None)
+    try:
+        destroy_module.remove_volumes(compose, doomed)
+    except BaseException as e:
+        if not isinstance(e, Exception):
+            raise
+        try:
+            left = sorted(set(doomed) & volumes_module.listed(compose))
+            removed = ", ".join(v for v in doomed if v not in left) or "none"
+            state = f"Removed: {removed}; left: {', '.join(left)}."
+        except volumes_module.VolumeError:
+            state = "Which of them were removed couldn't be told ('docker volume ls')."
+        if dest is not None:
+            where = (f"The archive in {dest.path}/ holds all of {', '.join(rset.replace)}; a "
+                     "re-run archives only what is left, so pass --no-archive then.")
+        else:
+            where = "No archive was made: the way back is your own backup."
+        raise CliError(f"{e}. {state} {where} {incomplete(inst)} {ENV_WARNING}") from None
+    for v in doomed:
+        print(f"Removed volume {v}")
+    return dest.path if dest is not None else None
+
+
+def incomplete(inst):
+    """What the marker means, for the messages that leave it."""
+    marker = inst.dir / instance_module.INCOMPLETE_MARKER
+    return (f"{marker} stays, so {inst.name} won't start until 'pihx {inst.name} initialize "
+            "--from <dir>' finishes (or the file is removed).")
+
+
+def after_removal(inst, rset, archive):
+    """For a failure after the removal: what is gone and where it is kept (<archive>, or None)."""
+    gone = ", ".join(rset.replace + rset.staging)
+    if archive is not None:
+        where = (f"The replaced volumes are in {archive}/, whose {archive_module.RESTORE_FILE} "
+                 "says how to put them back.")
+    else:
+        where = "They weren't archived: the way back is your own backup."
+    return f"--replace removed {gone}, and they aren't restored. {where} {incomplete(inst)} " \
+           f"{ENV_WARNING}"
+
+
+def success(inst, rset, archive):
+    name = inst.name
+    if archive is not None:
+        where = f"the replaced volumes are archived in {archive}/"
+    else:
+        where = "the replaced volumes weren't archived"
+    return (f"Initialized {name}, replacing {', '.join(rset.replace)}; {where}. Keep {name}'s env "
+            "files from being changed by whatever manages them until its new settings are there, "
+            f"then start it with 'pihx {name} start'.")
