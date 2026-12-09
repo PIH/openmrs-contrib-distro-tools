@@ -170,6 +170,7 @@ def start_stack(inst, compose, *up_options, build=False):
     """(With <build>, builds the images the compose files build, then) brings the instance up with
     the start-env scripts' values, then fails if a setup container did. Its missing volumes are
     created before anything starts (a start-env script may start a container)."""
+    instance_module.refuse_if_incomplete(inst, "start")
     before = instance_images(inst, compose)
     if build:
         compose.run("build")
@@ -230,6 +231,7 @@ def update_stack(inst, compose, build=False):
     """Pulls, (with <build>, builds), brings the instance up (with the start-env scripts' values)
     removing the containers of services it no longer has, fails if a setup container did, and
     removes the images replaced. Its missing volumes are created before anything starts."""
+    instance_module.refuse_if_incomplete(inst, "update")
     # Images before the pull, so the ones it replaces can go.
     before = instance_images(inst, compose)
     # This repo's images first: an unpublished one is built, so the pull (which skips images that
@@ -261,6 +263,7 @@ def cmd_restart(name, args):
         raise CliError(f"usage: pihx {name} restart [service...]", status=2)
     inst = _open(name)
     with lock.hold(inst, lock.wait_seconds(), command="restart"):
+        instance_module.refuse_if_incomplete(inst, "restart")
         compose_module.Compose(inst).run("restart", *args)
     return 0
 

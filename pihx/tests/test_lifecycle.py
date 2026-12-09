@@ -547,6 +547,10 @@ class IncompleteInitializeTest(LifecycleTest):
             status, _, err = self.run_pihx("kz", "_start")
         self.assert_refused(status, err, "start")
 
+    def test_restart_is_refused(self):
+        status, _, err = self.run_pihx("kz", "restart")
+        self.assert_refused(status, err, "restart")
+
     def test_removing_the_marker_lifts_it(self):
         instance.clear_incomplete_marker(self.inst())
         status, _, err = self.run_pihx("kz", "start")
