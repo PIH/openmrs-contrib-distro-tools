@@ -491,6 +491,17 @@ in_volume() { # <volume> <sh command>
     assert_output --partial "$NAME is busy: initialize (pid"
 }
 
+@test "openmrs-db restore-progress says at once what it watches; with no restore, whether openmrs-db runs" {
+    create_light ''
+    # It runs until Ctrl-C: timeout ends it.
+    run timeout 6 "$BIN/pihx" "$NAME" openmrs-db restore-progress 2
+    assert_line --index 0 "Watching $NAME's openmrs-db restore every 2s (Ctrl-C to stop)."
+    assert_line --partial "nothing of openmrs-db's restore is running"
+    "$BIN/pihx" "$NAME" start >/dev/null 2>&1
+    run timeout 6 "$BIN/pihx" "$NAME" openmrs-db restore-progress 2
+    assert_line --partial 'openmrs-db is running: no restore step is'
+}
+
 @test "a service's commands are listed, and an unknown one is refused" {
     "$BIN/pihx" "$NAME" create --services=openmrs-db,openmrs >/dev/null
     run "$BIN/pihx" "$NAME" openmrs-db

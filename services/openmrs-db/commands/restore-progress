@@ -39,6 +39,8 @@ dump_read() {
         done' 2>/dev/null || true
 }
 
+# Said before anything is measured, so a slow first measurement doesn't look like nothing happening.
+echo "Watching $SERVICE_NAME's openmrs-db restore every ${interval}s (Ctrl-C to stop)."
 start=$(date +%s)
 first_pos=""   # the first offset seen, and when: the time left is estimated from the rate since
 while true; do
@@ -62,6 +64,9 @@ while true; do
             echo "$stamp Percona copy-back: $(human "$2") of $(human "$1") in db-data ($(( $2 * 100 / $1 ))%)"
         elif [ -n "$extracted" ]; then
             echo "$stamp extracting the Percona backup: $(human "$extracted") so far"
+        elif [ "$(docker inspect -f '{{.State.Running}}' "$SERVICE_NAME-openmrs-db" 2>/dev/null)" = true ]; then
+            # After a copy-back, or once a dump is imported, initialize finishes with the server itself.
+            echo "$stamp openmrs-db is running: no restore step is (initialize is finishing, or has finished)"
         else
             echo "$stamp nothing of openmrs-db's restore is running"
         fi
