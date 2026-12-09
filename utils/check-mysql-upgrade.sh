@@ -42,6 +42,10 @@
 # <check><TAB>ERROR<TAB>- instead, with no message from the server (it can quote data), and the
 # run goes on: the findings of the other checks stand, and that check needs another look.
 #
+# On stderr: each check as it starts and how long it took. invalid_utf8 first says about how many
+# rows it reads, then every CHECK_PROGRESS_SECONDS (default 60) how many it has read so far: the
+# server's InnoDB rows read, against the tables' row estimates, so both are approximate.
+#
 # Exit 0 whenever the run completes, findings or not; non-zero for a usage error or a server it
 # can't reach (an ERROR line is not one). Works against an 8.4 server too (the findings are then 0).
 set -euo pipefail
@@ -123,13 +127,16 @@ DB_LIT=$(literal "$DATABASE")
 # reports them. If it fails, prints "<check><TAB>ERROR<TAB>-" and goes on with the next check. The
 # server's own message is never shown: it can quote a name or value from the data. A check function
 # has to return non-zero itself when a query fails, as `set -e` doesn't apply inside the `if`.
-run_check() { # <check>
-    local check=$1 out
+# On stderr, it says which check is starting (<what>, or "Checking <check>...") and how long it took.
+run_check() { # <check> [what]
+    local check=$1 out start=$SECONDS
+    note "${2:-Checking $check...}"
     if out=$("$check" 2>/dev/null); then
         report "$check" <<< "$out"
     else
         printf '%s\tERROR\t-\n' "$check"
     fi
+    note "$check took $(elapsed $((SECONDS - start)))."
 }
 
 zero_dates() {
@@ -172,11 +179,12 @@ broken_views() {
     done <<< "$views"
 }
 
+UTF8_TYPES="'char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext'"
+
 invalid_utf8() {
     # The stored bytes, converted as if UTF-8 and back: anything that isn't valid UTF-8 is replaced
     # in the conversion (with '?' under the sql_mode '' set here, or NULL), so the two differ.
-    columns_of_type "'char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext'" \
-        "AND c.character_set_name IN ('utf8', 'utf8mb3')" |
+    columns_of_type "$UTF8_TYPES" "AND c.character_set_name IN ('utf8', 'utf8mb3')" |
         count_per_column "COL IS NOT NULL AND (CONVERT(CAST(COL AS BINARY) USING utf8mb3) IS NULL
             OR CAST(COL AS BINARY) <> CAST(CONVERT(CAST(COL AS BINARY) USING utf8mb3) AS BINARY))"
 }
@@ -215,6 +223,34 @@ disk() {
     printf '%s\tfree_mb=%s needed_mb=%s database_mb=%s\n' "$short_mb" "$free_mb" "$needed_mb" "$database_mb"
 }
 
+elapsed() { # <seconds>, as 42s or 7m05s
+    if [ "$1" -ge 60 ]; then printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); else printf '%ds' "$1"; fi
+}
+
+# The rows invalid_utf8 reads: it scans each utf8 column's table once per column. From the tables'
+# row estimates, so approximate.
+utf8_rows_to_read() {
+    sql "SELECT IFNULL(SUM(t.table_rows), 0) FROM information_schema.columns c
+         JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+         WHERE c.table_schema = $DB_LIT AND t.table_type = 'BASE TABLE'
+           AND c.data_type IN ($UTF8_TYPES) AND c.character_set_name IN ('utf8', 'utf8mb3')"
+}
+
+innodb_rows_read() { sql "SHOW GLOBAL STATUS LIKE 'Innodb_rows_read'" | cut -f2; }
+
+# While invalid_utf8 runs, every CHECK_PROGRESS_SECONDS (default 60): the server's InnoDB rows read
+# since it began, against <estimate>. Anything else reading on the server counts too.
+utf8_progress() { # <estimate>
+    local start reads now began=$SECONDS
+    start=$(innodb_rows_read) || return 0
+    # sleep holds no output of ours, so killing this loop leaves nothing holding stderr open.
+    while sleep "${CHECK_PROGRESS_SECONDS:-60}" >/dev/null 2>&1; do
+        now=$(innodb_rows_read) || continue
+        reads=$((now - start))
+        note "invalid_utf8: about $reads of $1 rows read ($((reads * 100 / $1))%), $(elapsed $((SECONDS - began)))"
+    done
+}
+
 run_check zero_dates
 run_check zero_defaults
 run_check non_innodb_tables
@@ -223,7 +259,16 @@ run_check broken_views
 if $SKIP_UTF8; then
     note "Skipping invalid_utf8 (--skip-utf8)."
 else
-    run_check invalid_utf8
+    UTF8_ROWS=$(utf8_rows_to_read 2>/dev/null) || UTF8_ROWS=0
+    PROGRESS_PID=
+    if [ "$UTF8_ROWS" -gt 0 ]; then
+        utf8_progress "$UTF8_ROWS" &
+        PROGRESS_PID=$!
+        on_exit "kill $PROGRESS_PID 2>/dev/null"
+    fi
+    run_check invalid_utf8 \
+        "Checking invalid_utf8: it reads every utf8 text column, about $UTF8_ROWS rows (--skip-utf8 leaves it out)..."
+    [ -z "$PROGRESS_PID" ] || kill "$PROGRESS_PID" 2>/dev/null || true
 fi
 run_check reserved_names
 run_check disk

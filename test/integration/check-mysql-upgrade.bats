@@ -62,6 +62,22 @@ check() { MYSQL_PASSWORD=openmrs "$UTILS/check-mysql-upgrade.sh" "$@"; }
     refute_output --partial '0000-00-00'
 }
 
+@test "says on stderr which check it is running and how long each took; stdout holds only findings" {
+    bats_require_minimum_version 1.5.0
+    run --separate-stderr check --container="$CLEAN_DB"
+    assert_success
+    refute_output --partial Checking
+    refute_output --partial took
+    local findings="$output"
+    output="$stderr"
+    assert_line 'Checking zero_dates...'
+    assert_line --regexp '^zero_dates took ([0-9]+m)?[0-9]+s\.$'
+    assert_line --regexp '^Checking invalid_utf8: it reads every utf8 text column, about [0-9]+ rows \(--skip-utf8 leaves it out\)\.\.\.$'
+    assert_line --regexp '^disk took ([0-9]+m)?[0-9]+s\.$'
+    output="$findings"
+    assert_line $'zero_dates\t0\t-'
+}
+
 @test "--skip-utf8 leaves out invalid_utf8" {
     run check --container="$LEGACY_DB" --skip-utf8
     assert_success
