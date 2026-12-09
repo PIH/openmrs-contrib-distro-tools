@@ -23,7 +23,7 @@ it adds or changes:
                              over the image's, and publish the Java debug port (OPENMRS_DEBUG_PORT)
   update [--build] [--dev]   The same, for update
   build                      Build the distribution and its OpenMRS image from OPENMRS_DISTRO_DIR
-  initialize --from-image <image>
+  initialize --from-image <image> [--pull] [--replace [--archive-to=<dir> | --no-archive]]
                              Also says when the image is probably an old-format seed
 """
 

@@ -1,7 +1,9 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -214,7 +216,8 @@ class InitializeCommandTest(InitializeTest):
                 status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
                 self.assertEqual(status, 1)
                 self.assertIn(f"{existing} already exists", err)
-                self.assertIn("pihx kz destroy", err)
+                self.assertIn("--replace", err)
+                self.assertNotIn("destroy", err)
                 self.assertEqual(self.up_calls(), [])
 
     def test_an_external_volume_is_not_refused(self):
@@ -491,14 +494,61 @@ class SeedPullTest(InitializeTest):
 
     def test_pull_is_parsed_only_with_from_image(self):
         self.assertEqual(initialize._parse_args("kz", ["--from-image", "s", "--pull"]),
-                         ("--from-image", "s", True))
+                         initialize.InitArgs("--from-image", "s", pull=True))
         self.assertEqual(initialize._parse_args("kz", ["--pull", "--from-image=s"]),
-                         ("--from-image", "s", True))
+                         initialize.InitArgs("--from-image", "s", pull=True))
         self.assertEqual(initialize._parse_args("kz", ["--from-image", "s"]),
-                         ("--from-image", "s", False))
+                         initialize.InitArgs("--from-image", "s"))
         with self.assertRaises(CliError) as raised:
             initialize._parse_args("kz", ["--from", "d", "--pull"])
         self.assertIn("--pull is for --from-image", str(raised.exception))
+
+
+class ParseArgsTest(unittest.TestCase):
+    def parse(self, *args, archive_to=None):
+        env = {"PIHX_TO": archive_to} if archive_to else {}
+        with mock.patch.dict(os.environ, env):
+            if not archive_to:
+                os.environ.pop("PIHX_TO", None)
+            return initialize._parse_args("kz", list(args))
+
+    def refused(self, *args):
+        with self.assertRaises(CliError) as raised:
+            self.parse(*args, archive_to="/x")
+        self.assertEqual(raised.exception.status, 2)
+
+    def test_replace_alone_archives_to_the_default_place(self):
+        parsed = self.parse("--from", "d", "--replace")
+        self.assertTrue(parsed.replace)
+        self.assertFalse(parsed.no_archive)
+        self.assertIsNone(parsed.archive_to)
+
+    def test_replace_without_archiving(self):
+        self.assertTrue(self.parse("--from", "d", "--replace", "--no-archive").no_archive)
+
+    def test_archive_to_is_the_launchers_resolved_path(self):
+        for argv in (["--archive-to=/x"], ["--archive-to", "/x"]):
+            with self.subTest(argv=argv):
+                parsed = self.parse("--from", "d", "--replace", *argv, archive_to="/abs/x")
+                self.assertEqual(parsed.archive_to, "/abs/x")
+        self.assertEqual(self.parse("--from", "d", "--replace", "--archive-to=/x",
+                                    archive_to="/x").archive_to, "/x")
+
+    def test_archive_to_needs_the_launcher(self):
+        with self.assertRaises(CliError) as raised:
+            self.parse("--from", "d", "--replace", "--archive-to=/x")
+        self.assertIn("bin/pihx", str(raised.exception))
+
+    def test_replace_with_an_image(self):
+        parsed = self.parse("--from-image", "i", "--pull", "--replace")
+        self.assertEqual((parsed.option, parsed.pull, parsed.replace), ("--from-image", True, True))
+
+    def test_options_that_make_no_sense_are_refused(self):
+        self.refused("--from", "d", "--archive-to=/x")
+        self.refused("--from", "d", "--no-archive")
+        self.refused("--from", "d", "--replace", "--archive-to=/x", "--no-archive")
+        self.refused("--from", "d", "--force")
+        self.refused("--from", "d", "--replace", "--archive-to")
 
 
 # InitializeCommandTest's own tests run there, not again here.

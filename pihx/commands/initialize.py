@@ -27,7 +27,8 @@ from pihx import services as services_module
 from pihx.commands import CliError
 from pihx.commands.instance_cmds import tools_dir
 
-USAGE = "usage: pihx <instance> initialize --from <dir> | --from-image <image> [--pull]"
+USAGE = ("usage: pihx <instance> initialize --from <dir> | --from-image <image> [--pull] "
+         "[--replace [--archive-to=<dir> | --no-archive]]")
 # What an archive is mounted as, archive.<ext>, so the extractor knows it (utils/lib/in-container/
 # extract.sh); tgz is extracted as tar.gz.
 ARCHIVE_EXTENSIONS = ("7z", "zip", "tar.gz", "tgz", "tar")
@@ -174,15 +175,51 @@ def _entries(folder):
     return found
 
 
+@dataclasses.dataclass
+class InitArgs:
+    """What initialize's command line asks for. pull is True with --pull (only --from-image takes
+    it). replace is --replace, which fills the volumes of an instance that already has them; with it,
+    archive_to is the directory the launcher resolved for --archive-to (None: the default place) and
+    no_archive is --no-archive."""
+    option: str
+    value: str
+    pull: bool = False
+    replace: bool = False
+    archive_to: str = None
+    no_archive: bool = False
+
+
 def _parse_args(name, args):
-    """(option, value, pull): pull is True with --pull, which only --from-image takes."""
+    """The InitArgs for initialize's arguments. --archive-to's directory is the host's, which the
+    launcher resolves, mounts and passes as PIHX_TO (as for archive --to)."""
     sources = []
     pull = False
+    replace = False
+    no_archive = False
+    archive_to = None
     i = 0
     while i < len(args):
         arg = args[i]
         if arg == "--pull":
             pull = True
+            i += 1
+            continue
+        if arg == "--replace":
+            replace = True
+            i += 1
+            continue
+        if arg == "--no-archive":
+            no_archive = True
+            i += 1
+            continue
+        if arg == "--archive-to":
+            if i + 1 >= len(args):
+                raise CliError(f"--archive-to needs a value ({USAGE})", status=2)
+            archive_to = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--archive-to="):
+            archive_to = arg.split("=", 1)[1]
             i += 1
             continue
         for option in ("--from", "--from-image"):
@@ -202,7 +239,18 @@ def _parse_args(name, args):
         raise CliError(USAGE.replace("<instance>", name), status=2)
     if pull and sources[0][0] != "--from-image":
         raise CliError(f"--pull is for --from-image ({USAGE})", status=2)
-    return (*sources[0], pull)
+    if (archive_to is not None or no_archive) and not replace:
+        raise CliError(f"--archive-to and --no-archive are for --replace ({USAGE})", status=2)
+    if archive_to is not None and no_archive:
+        raise CliError(f"--archive-to and --no-archive can't be used together ({USAGE})", status=2)
+    if archive_to is not None:
+        if not archive_to:
+            raise CliError(f"--archive-to needs a value ({USAGE})", status=2)
+        archive_to = os.environ.get("PIHX_TO")
+        if not archive_to:
+            raise CliError("--archive-to: run pihx through bin/pihx, which mounts the directory")
+    return InitArgs(*sources[0], pull=pull, replace=replace, archive_to=archive_to,
+                    no_archive=no_archive)
 
 
 # --- docker ---------------------------------------------------------------------------------------
@@ -392,11 +440,10 @@ class Restore:
         existing = list_volumes(self.env())
         for volume in self.volumes_to_be_new():
             if volume in existing:
-                raise CliError(f"{volume} already exists -- initialize only runs against a "
-                               "brand-new instance with no existing data. Run "
-                               f"'pihx {self.inst.name} destroy' first if you really want to "
-                               "start over (on a Puppet host, where destroy refuses, remove the "
-                               "volumes initialize restores into instead).")
+                raise CliError(f"{volume} already exists -- initialize fills a new instance's "
+                               "volumes. To replace the volumes of the services in the source, "
+                               "archiving them first, run it again with --replace (see "
+                               "'pihx help').")
 
     # --- hooks: services/<svc>/restore/prepare and finish, run in pihx's container ---------------
 
@@ -649,7 +696,11 @@ def restore_image(inst, image, pull=False):
 
 
 def cmd_initialize(name, args):
-    option, value, pull = _parse_args(name, args)
+    parsed = _parse_args(name, args)
+    option, value, pull = parsed.option, parsed.value, parsed.pull
+    if parsed.replace:
+        # Parsed so the options are checked, but nothing replaces volumes yet.
+        raise CliError("--replace isn't implemented yet")
     inst = instance_module.open(instance_module.home(), name, tools=tools_dir())
     with lock.hold(inst, lock.wait_seconds(), command="initialize"):
         if option == "--from":

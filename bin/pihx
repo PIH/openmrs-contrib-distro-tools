@@ -150,21 +150,23 @@ if [ "${2-}" = initialize ]; then
     fi
 fi
 
-# archive --to <dir> and copy-backup --to <dir> write there, so the directory is resolved here, as on
+# archive --to <dir>, copy-backup --to <dir> and initialize --archive-to <dir> write there, so the directory is resolved here, as on
 # the host, made (as the caller) if it doesn't exist yet, and mounted read-write at that path when
 # it's elsewhere. pihx gets it as PIHX_TO, and PIHX_TO_CREATED=1 if it was made here (removed again
 # if it's left empty).
 unset PIHX_TO PIHX_TO_CREATED
 to_mount=
 to_created=
-if [ "${2-}" = archive ] || [ "${2-}" = copy-backup ]; then
+if [ "${2-}" = archive ] || [ "${2-}" = copy-backup ] || [ "${2-}" = initialize ]; then
+    to_option=--to
+    [ "$2" = initialize ] && to_option=--archive-to
     to=
     take=false
     for arg in "$@"; do
         if $take; then to=$arg; take=false; continue; fi
         case $arg in
-            --to) take=true ;;
-            --to=*) to=${arg#--to=} ;;
+            "$to_option") take=true ;;
+            "$to_option"=*) to=${arg#"$to_option"=} ;;
         esac
     done
     if [ -n "$to" ]; then
@@ -174,10 +176,10 @@ if [ "${2-}" = archive ] || [ "${2-}" = copy-backup ]; then
             PIHX_TO_CREATED=1
             export PIHX_TO_CREATED
         fi
-        [ -d "$to" ] || die "--to $to isn't a directory"
+        [ -d "$to" ] || die "$to_option $to isn't a directory"
         PIHX_TO=$(cd -P "$to" && pwd)
         export PIHX_TO
-        case $PIHX_TO in *'"'*) die "--to $to can't be mounted (it has a double quote)" ;; esac
+        case $PIHX_TO in *'"'*) die "$to_option $to can't be mounted (it has a double quote)" ;; esac
         if outside_mounts "$PIHX_TO"; then to_mount=type=bind,\"source=$PIHX_TO\",\"target=$PIHX_TO\"; fi
     fi
 fi
