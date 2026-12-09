@@ -125,15 +125,58 @@ def home():
     return Path(os.environ.get("PIHX_HOME") or Path.home() / "pihx").absolute()
 
 
-def write_incomplete_marker(inst, archive):
-    """Records that volumes were removed and not yet restored: while the file exists, start, update
-    and run-service refuse, because they would create the missing volumes empty and start on them.
-    <archive> is the directory holding what was removed, or None if nothing was archived."""
+@dataclasses.dataclass
+class IncompleteMarker:
+    """The marker's contents: <archive>, the directory holding what was removed, or "none";
+    <volumes>, the sorted names of the volumes removed and not yet restored, or None for a marker
+    an older pihx wrote, which doesn't say; <source>, the initialize option that names the source
+    (e.g. `--from /home/x/run`, shell-quoted), or None if it doesn't say."""
+    path: Path
+    archive: str
+    volumes: list
+    source: str
+
+
+def read_incomplete_marker(inst):
+    """<inst>'s IncompleteMarker, or None if there is none."""
+    path = inst.dir / INCOMPLETE_MARKER
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        return None
+    fields = {}
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep:
+            fields[key] = value
+    volumes = None
+    if "volumes" in fields:
+        volumes = sorted(v for v in fields["volumes"].split(",") if v)
+    return IncompleteMarker(path=path, archive=fields.get("archive") or "none", volumes=volumes,
+                            source=fields.get("source") or None)
+
+
+def write_incomplete_marker(inst, archive, volumes=(), source=None):
+    """Records that <volumes> were removed and not yet restored: while the file exists, start,
+    update and run-service refuse, because they would create the missing volumes empty and start on
+    them, and initialize refuses a source that doesn't restore them all. <archive> is the directory
+    holding what was removed, or None if nothing was archived; <source>, the option naming the
+    source (`--from <dir>` or `--from-image <image>`), for the command that finishes the job.
+    Rewriting it (a re-run after a partial removal) keeps the volumes the earlier one records, which
+    are still missing, and its archive if this run made none: that one holds them."""
+    old = read_incomplete_marker(inst)
+    volumes = set(volumes)
+    if old is not None:
+        volumes |= set(old.volumes or [])
+        if archive is None and old.archive != "none":
+            archive = old.archive
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     path = inst.dir / INCOMPLETE_MARKER
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as out:
-        out.write(f"archive={archive or 'none'}\ntime={now}\n")
+        out.write(f"archive={archive or 'none'}\ntime={now}\nvolumes={','.join(sorted(volumes))}\n")
+        if source:
+            out.write(f"source={source}\n")
 
 
 def clear_incomplete_marker(inst):
@@ -141,25 +184,26 @@ def clear_incomplete_marker(inst):
     (inst.dir / INCOMPLETE_MARKER).unlink(missing_ok=True)
 
 
+def finish_command(inst):
+    """The command that finishes what the marker records: --replace again, from the source it
+    names (`--from <dir>` if it doesn't say)."""
+    marker = read_incomplete_marker(inst)
+    source = (marker.source if marker is not None else None) or "--from <dir>"
+    return f"pihx {inst.name} initialize {source} --replace"
+
+
 def refuse_if_incomplete(inst, command):
     """Raises InstanceError if the marker exists, naming <command> as what is refused. Call it
     inside the lock, before any Compose or docker call."""
-    path = inst.dir / INCOMPLETE_MARKER
-    try:
-        lines = path.read_text().splitlines()
-    except FileNotFoundError:
+    marker = read_incomplete_marker(inst)
+    if marker is None:
         return
-    archive = "none"
-    for line in lines:
-        if line.startswith("archive="):
-            archive = line[len("archive="):]
-    if archive == "none":
+    if marker.archive == "none":
         where = "they weren't archived: use your own backup"
     else:
-        where = (f"the volumes it replaced are in {archive}/, whose RESTORE.txt says how to put "
-                 "them back")
+        where = (f"the volumes it replaced are in {marker.archive}/, whose RESTORE.txt says how "
+                 "to put them back")
     raise InstanceError(
         f"{inst.name}'s last initialize didn't finish: some of its volumes were removed and not "
         f"restored, so {command} would start it on missing or empty data. Finish it with "
-        f"'pihx {inst.name} initialize --from <dir> --replace' (the volumes it removed are gone, "
-        f"so it restores them without asking; {where}). Remove {path} to override.")
+        f"'{finish_command(inst)}' ({where}). Remove {marker.path} to override.")

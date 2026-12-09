@@ -146,6 +146,34 @@ class IncompleteMarkerTest(TempDirTest):
         instance.write_incomplete_marker(self.kz, None)
         self.assertEqual(self.marker.read_text().splitlines()[0], "archive=none")
 
+    def test_write_records_the_removed_volumes_and_the_source(self):
+        instance.write_incomplete_marker(self.kz, None, ["kz_db-data", "kz_app-data"],
+                                         "--from /home/x/run")
+        marker = instance.read_incomplete_marker(self.kz)
+        self.assertEqual(marker.path, self.marker)
+        self.assertEqual(marker.archive, "none")
+        self.assertEqual(marker.volumes, ["kz_app-data", "kz_db-data"])
+        self.assertEqual(marker.source, "--from /home/x/run")
+
+    def test_a_rewrite_keeps_the_volumes_and_the_archive_of_the_earlier_one(self):
+        # A re-run after a partial removal removes only what was left: what the first run removed
+        # is still to be restored, and its archive holds all of it.
+        instance.write_incomplete_marker(self.kz, "/home/x/kz.replaced-1",
+                                         ["kz_db-data", "kz_app-data"], "--from /home/x/run")
+        instance.write_incomplete_marker(self.kz, None, ["kz_app-data"],
+                                         "--from-image seed:1")
+        marker = instance.read_incomplete_marker(self.kz)
+        self.assertEqual(marker.volumes, ["kz_app-data", "kz_db-data"])
+        self.assertEqual(marker.archive, "/home/x/kz.replaced-1")
+        self.assertEqual(marker.source, "--from-image seed:1")
+
+    def test_an_older_marker_has_no_volume_list(self):
+        self.assertIsNone(instance.read_incomplete_marker(self.kz))
+        write(self.marker, "archive=none\ntime=2026-12-01T00:00:00Z\n")
+        marker = instance.read_incomplete_marker(self.kz)
+        self.assertIsNone(marker.volumes)
+        self.assertIsNone(marker.source)
+
     def test_clear_removes_it_and_is_a_no_op_without_it(self):
         instance.clear_incomplete_marker(self.kz)
         instance.write_incomplete_marker(self.kz, None)
@@ -166,6 +194,19 @@ class IncompleteMarkerTest(TempDirTest):
         self.assertIn("/home/x/kz.replaced-1/, whose RESTORE.txt says how to put them back",
                       message)
         self.assertIn(f"Remove {self.marker} to override.", message)
+        # It re-lists and asks again if some of the volumes are still there.
+        self.assertNotIn("without asking", message)
+
+    def test_the_refusal_names_the_source_the_marker_records(self):
+        for source in ("--from-image seed:1", "--from '/home/x/a run'"):
+            with self.subTest(source=source):
+                self.marker.unlink(missing_ok=True)
+                instance.write_incomplete_marker(self.kz, None, ["kz_db-data"], source)
+                with self.assertRaises(instance.InstanceError) as raised:
+                    instance.refuse_if_incomplete(self.kz, "start")
+                self.assertIn(f"'pihx kz initialize {source} --replace'", str(raised.exception))
+                self.assertEqual(instance.finish_command(self.kz),
+                                 f"pihx kz initialize {source} --replace")
 
     def test_without_an_archive_the_refusal_says_to_use_your_own_backup(self):
         instance.write_incomplete_marker(self.kz, None)

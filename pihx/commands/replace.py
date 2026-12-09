@@ -14,6 +14,7 @@ the restore itself."""
 
 import dataclasses
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -111,6 +112,15 @@ def _name(restore, top, volume):
     if spec.get("name"):
         return spec["name"]
     return volume if spec.get("external") else f"{restore.inst.name}_{volume}"
+
+
+def written_volumes(restore):
+    """The Docker names of the volumes <restore> writes, as replace_set decides what it replaces:
+    what a marker records as removed must all be among them, or the run would make the others
+    empty (volumes.ensure creates every missing one) and clear the marker."""
+    config = restore.model()
+    top = config.get("volumes") or {}
+    return {_name(restore, top, v) for v in _written(restore, config)}
 
 
 def replace_set(restore, existing):
@@ -347,10 +357,23 @@ ENV_WARNING = ("Its env files are as you left them, which may already hold setti
 class Options:
     """--replace's options: <archive_to>, the directory the launcher resolved for --archive-to
     (None: the default, $PIHX_HOME/<instance>.replaced-<time>); <no_archive>, --no-archive;
-    <seed_image>, the image a --from-image run restores from, for the list."""
+    <seed_image>, the image a --from-image run restores from, for the list; <folder>, the
+    directory a --from run restores from. The marker records which, for the command that finishes
+    the job."""
     archive_to: str = None
     no_archive: bool = False
     seed_image: str = None
+    folder: str = None
+
+
+def source_option(options):
+    """The initialize option that names <options>' source, shell-quoted: --from-image <image> or
+    --from <dir> (for a --from-image run, <folder> is a temporary copy, gone after it)."""
+    if options.seed_image:
+        return f"--from-image {shlex.quote(options.seed_image)}"
+    if options.folder:
+        return f"--from {shlex.quote(str(options.folder))}"
+    return "--from <dir>"
 
 
 def refuse_archive_in_source(options, folder):
@@ -566,7 +589,10 @@ def run(inst, restore, rset, options):
             check_in_use(inst, restore.env(), doomed)
             # The archive is on disk now, so the free space measured already counts it.
             restore.check_disk_space(archive_kb=0)
-            instance_module.write_incomplete_marker(inst, dest.path if dest is not None else None)
+            # Only what is replaced: the staging volumes aren't restored, the restore makes and
+            # removes its own.
+            instance_module.write_incomplete_marker(inst, dest.path if dest is not None else None,
+                                                    rset.replace, source_option(options))
             # From here the marker exists, so an interrupt says what the removal left.
             phase = "removing"
         except Exception as e:
@@ -590,8 +616,8 @@ def run(inst, restore, rset, options):
 def incomplete(inst):
     """What the marker means, for the messages that leave it."""
     marker = inst.dir / instance_module.INCOMPLETE_MARKER
-    return (f"{marker} stays, so {inst.name} won't start until 'pihx {inst.name} initialize "
-            "--from <dir> --replace' finishes (or the file is removed).")
+    return (f"{marker} stays, so {inst.name} won't start until "
+            f"'{instance_module.finish_command(inst)}' finishes (or the file is removed).")
 
 
 def after_removal(inst, rset, archive):

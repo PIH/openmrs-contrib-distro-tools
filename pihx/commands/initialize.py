@@ -627,6 +627,29 @@ def _leftovers(volumes):
     return text
 
 
+def refuse_unrestored(restore):
+    """With the marker of an initialize --replace that removed volumes and didn't restore them,
+    refuses a run whose restore doesn't write every one of them, before anything is created: it
+    would create the others empty (volumes.ensure makes every missing volume), clear the marker,
+    and the next start would run on them. A marker an older pihx wrote doesn't say which volumes
+    it removed, so no source can be shown to restore them all: it is refused too, and removing it
+    (after checking) is the way on."""
+    marker = instance_module.read_incomplete_marker(restore.inst)
+    if marker is None:
+        return
+    if marker.volumes is None:
+        raise CliError(f"{marker.path} doesn't say which volumes the initialize --replace that "
+                       "left it removed (an older pihx wrote it), so initialize can't tell whether "
+                       "this source restores them all. Check that it does, remove the file, and "
+                       "run this again. Nothing was changed.")
+    missing = sorted(set(marker.volumes) - replace_module.written_volumes(restore))
+    if missing:
+        raise CliError(f"{marker.path} records that an earlier initialize --replace removed "
+                       f"{', '.join(marker.volumes)}, and this source doesn't restore "
+                       f"{', '.join(missing)}, which it would create empty. Restore from a source "
+                       "with an entry for each of them. Nothing was changed.")
+
+
 def plan_restore(inst, folder, label=None, replacing=None):
     """Chooses the entries in <dir> (named <label> in messages) and checks everything that can be
     checked before anything changes; returns the Restore. Without --replace (<replacing> None), a
@@ -634,7 +657,8 @@ def plan_restore(inst, folder, label=None, replacing=None):
     or pull. With it (<replacing>, the replace.Options), the volumes it replaces are found and
     checked instead (Restore.rset), and so is what else must hold before they go: no other
     container uses them, the room for the restore (and the archive), the images, and the files
-    Compose reads, snapshotted."""
+    Compose reads, snapshotted. Either way, a marker an earlier --replace left must record only
+    volumes this run restores (refuse_unrestored)."""
     choices = choose(inst, folder, _entries(folder), label)
     if not choices:
         raise CliError(f"{label or folder} holds nothing to restore for {inst.name}")
@@ -647,6 +671,7 @@ def plan_restore(inst, folder, label=None, replacing=None):
         restore.rset = replace_module.replace_set(restore, list_volumes(restore.env()))
         replace_module.check_in_use(inst, restore.env(),
                                     restore.rset.replace + restore.rset.staging)
+    refuse_unrestored(restore)
     check_entries(restore.env(), restore.images, choices)
     if replacing is None:
         check_space(restore.env(), restore.images, choices)
@@ -735,6 +760,7 @@ def restore_folder(inst, folder, label=None, replace=None):
     the instance lock. Returns the message for a replace's success, or None."""
     if replace is not None:
         replace_module.refuse_archive_in_source(replace, folder)
+        replace = dataclasses.replace(replace, folder=str(folder))
     restore = plan_restore(inst, folder, label, replace)
     rset = restore.rset
     if rset is None or not (rset.replace or rset.staging):
@@ -748,7 +774,8 @@ def restore_folder(inst, folder, label=None, replace=None):
             note(f"--replace: nothing to replace (none of the volumes the source fills exists); "
                  f"initializing {inst.name} as usual.")
         execute_restore(inst, restore)
-        # One a --replace left (its volumes removed, and not restored) is done with.
+        # One a --replace left is done with: refuse_unrestored found every volume it records
+        # among those this run restores.
         instance_module.clear_incomplete_marker(inst)
         return None
     archive = replace_module.run(inst, restore, rset, replace)

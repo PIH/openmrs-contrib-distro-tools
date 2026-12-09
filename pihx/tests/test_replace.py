@@ -462,6 +462,19 @@ class ChecksTest(ReplaceSetTest):
                 replace.check_env_unchanged(inst, snapshot, "before the stop")
         self.assertIn(f"{gone} changed", str(raised.exception))
 
+    def test_the_volumes_a_restore_writes(self):
+        # What a marker's volumes are checked against: a dump-only source doesn't write
+        # openmrs-data, which a run with the data directory too removed.
+        cases = [([("openmrs-db.sql.gz", "file")], {"kz_db-data"}),
+                 ([("openmrs-db.sql.gz", "file"), ("openmrs.tar.gz", "file")],
+                  {"kz_db-data", "kz_openmrs-data"})]
+        for entries, expected in cases:
+            with self.subTest(entries=entries):
+                restore = self.restore(["openmrs-db", "openmrs"], entries)
+                with self.patched(restore):
+                    written = replace.written_volumes(restore)
+                self.assertEqual(written & {"kz_db-data", "kz_openmrs-data"}, expected)
+
     def test_last_images_without_containers_is_none(self):
         # Newest first: the latest container's image.
         self.container("c2", "kz-openmrs-db-1", "kz", "mysql:8.4", "kz_db-data")
@@ -558,6 +571,10 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
     def replace(self, *answers, args=()):
         """initialize --from <folder> --replace <args>, answering <answers> (a callable is called
         for its answer), then the end of input. Returns (status, stdout, stderr)."""
+        return self.initialize(*answers, args=["--replace", *args])
+
+    def initialize(self, *answers, args=()):
+        """initialize --from <folder> <args>, as replace() runs it."""
         self.answers = list(answers)
 
         def fake_run(compose_self, *a, **kwargs):
@@ -572,8 +589,7 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
         with mock.patch.object(compose.Compose, "run", fake_run), \
                 mock.patch.object(initialize.subprocess, "run", self.fake_docker), \
                 mock.patch("builtins.input", self.ask):
-            return test_initialize.run(["kz", "initialize", "--from", str(self.folder),
-                                        "--replace", *args])
+            return test_initialize.run(["kz", "initialize", "--from", str(self.folder), *args])
 
     def archives(self):
         return sorted(p for p in self.home.iterdir() if ".replaced-" in p.name)
@@ -715,6 +731,10 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
                 self.assertEqual(status, 1)
                 self.assertIn("db: restore/finish failed", err)
                 self.assertTrue(self.marker.exists())
+                marker = instance.read_incomplete_marker(self.inst)
+                self.assertEqual(marker.volumes, ["kz_db-data"])
+                self.assertEqual(marker.source, f"--from {self.folder}")
+                self.assertIn(f"'pihx kz initialize --from {self.folder} --replace'", err)
                 # The restore's new db-data is cleaned up.
                 self.assertNotIn("kz_db-data", self.volumes)
                 self.assertIn("kz_backups", self.volumes)
@@ -824,7 +844,7 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
         # A run that removed the volumes and then failed: R is gone, and the marker is there.
         del self.volumes["kz_db-data"]
         self.running = []
-        write(self.marker, "archive=none\n")
+        instance.write_incomplete_marker(self.inst, None, ["kz_db-data"], "--from /x")
         status, out, err = self.replace()
         self.assertEqual(status, 0, err)
         self.assertEqual(self.prompts, [])
@@ -832,6 +852,64 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
         self.assertEqual(self.stops(), [])
         self.assertFalse(self.marker.exists())
         self.assertIn("Initialized kz.", out)
+
+    # --- a marker an earlier run left ---------------------------------------------------------
+
+    def created_volumes(self):
+        return [c for c in self.docker_calls if c[:2] == ["volume", "create"]]
+
+    def test_a_source_that_does_not_restore_every_removed_volume_is_refused(self):
+        # The review's scenario: a --replace from a dump and a data directory removed both volumes
+        # and its restore failed. A source with only the dump would make the other one empty, and
+        # clear the marker, so the next start would run on it.
+        del self.volumes["kz_db-data"]
+        self.running = []
+        instance.write_incomplete_marker(self.inst, None, ["kz_db-data", "kz_app-data"],
+                                         "--from /x")
+        before = self.marker.read_text()
+        for args in (["--replace", "--no-archive"], ["--replace"], []):
+            with self.subTest(args=args):
+                self.docker_calls.clear()
+                self.compose_calls.clear()
+                status, out, err = self.initialize(args=args)
+                self.assertEqual(status, 1)
+                self.assertIn("kz_app-data", err)
+                self.assertIn(str(self.marker), err)
+                self.assertIn("Nothing was changed", err)
+                self.assert_no_bare_start(out, err)
+                self.assertEqual(self.prompts, [])
+                self.assertEqual(self.created_volumes(), [])
+                self.assertEqual(self.up_calls(), [])
+                self.assertEqual(self.marker.read_text(), before)
+
+    def test_a_source_that_restores_every_removed_volume_clears_the_marker(self):
+        del self.volumes["kz_db-data"]
+        self.running = []
+        for args in (["--replace"], []):
+            with self.subTest(args=args):
+                instance.write_incomplete_marker(self.inst, None, ["kz_db-data"], "--from /x")
+                status, out, err = self.initialize(args=args)
+                self.assertEqual(status, 0, err)
+                self.assertFalse(self.marker.exists())
+                self.assertIn("Initialized kz.", out)
+                # Made again by the restore; gone for the next case.
+                del self.volumes["kz_db-data"]
+
+    def test_an_older_marker_without_the_volume_list_is_refused(self):
+        # Which volumes it removed can't be told, so any source might leave one empty.
+        del self.volumes["kz_db-data"]
+        self.running = []
+        write(self.marker, "archive=none\ntime=2026-12-01T00:00:00Z\n")
+        for args in (["--replace"], []):
+            with self.subTest(args=args):
+                status, out, err = self.initialize(args=args)
+                self.assertEqual(status, 1)
+                self.assertIn(str(self.marker), err)
+                self.assertIn("which volumes", err)
+                self.assertIn("Nothing was changed", err)
+                self.assertEqual(self.created_volumes(), [])
+                self.assertEqual(self.up_calls(), [])
+                self.assertTrue(self.marker.exists())
 
     def test_replace_with_nothing_to_replace_refuses_a_running_instance(self):
         del self.volumes["kz_db-data"]

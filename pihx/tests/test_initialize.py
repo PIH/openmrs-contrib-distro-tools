@@ -429,10 +429,26 @@ class InitializeCommandTest(InitializeTest):
 
     def test_plain_initialize_clears_a_marker_on_success(self):
         # Finishing what an initialize --replace left: its volumes are gone, so no --replace.
-        marker = write(self.home / "kz" / ".initialize-incomplete", "archive=none\n")
+        # The dump's restore runs db, which mounts db-data: every volume the marker records.
+        write(self.tools / "services" / "db" / "restore" / "dump.yaml", "services:\n  db: {}\n")
+        marker = write(self.home / "kz" / ".initialize-incomplete",
+                       "archive=none\ntime=2026-12-01T00:00:00Z\nvolumes=kz_db-data\n"
+                       "source=--from /x\n")
         status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
         self.assertEqual(status, 0, err)
         self.assertFalse(marker.exists())
+
+    def test_plain_initialize_refuses_a_marker_whose_volumes_it_does_not_restore(self):
+        write(self.tools / "services" / "db" / "restore" / "dump.yaml", "services:\n  db: {}\n")
+        marker = write(self.home / "kz" / ".initialize-incomplete",
+                       "archive=none\ntime=2026-12-01T00:00:00Z\nvolumes=kz_app-data,kz_db-data\n"
+                       "source=--from /x\n")
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("kz_app-data", err)
+        self.assertEqual(self.up_calls(), [])
+        self.assertFalse(any(c[:2] == ["volume", "create"] for c in self.docker_calls))
+        self.assertTrue(marker.exists())
 
     def test_an_empty_directory_is_an_error(self):
         (self.home / "empty").mkdir()

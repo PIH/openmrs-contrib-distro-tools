@@ -215,14 +215,23 @@ what it made.
   you have a backup of your own. Both options are errors without `--replace`, and together; there
   is no `--force`.
 - **The marker.** Just before the removal it writes `.initialize-incomplete` in the instance
-  directory, naming the archive and the time. `initialize` removes it when the restore succeeds,
-  and `initialize --from <dir> --replace` run again finishes the job: the volumes it removed are
-  gone, so there is nothing to ask about (plain `initialize` refuses while any other restore
-  volume, such as a kept `openmrs-data`, exists). While it exists, `start`, `restart`, `update` and `run-service` refuse, with a message that
-  names the archive and its `RESTORE.txt`, or says to use your own backup: without it they would
-  create the missing volumes empty, and an EMR would come up blank and look healthy. To finish, run
-  `initialize --from <dir> --replace` again (after a partial removal, add `--no-archive`: the
-  archive already holds them all). To start anyway, remove the file: that is the override.
+  directory, naming the archive, the time, the volumes it removes (not the staging ones) and the
+  source (`--from <dir>` or `--from-image <image>`). A re-run that writes it again keeps the
+  volumes the earlier one names, and its archive if the re-run makes none. While it exists,
+  `initialize` (with `--replace` or without) refuses, before anything is created, a source whose
+  restore doesn't write every volume it names: the run would create the others empty and clear
+  the marker. A marker without the list (from an older pihx) is refused the same way, since no
+  source can be shown to restore what it removed. Otherwise `initialize` removes it when the
+  restore succeeds. Run again with `--replace` and the same source, it finishes the job: if none
+  of the volumes it would remove is there, there is nothing to ask about; if some are (a partial
+  removal, or staging volumes a killed run left), it lists them and asks again (plain
+  `initialize` refuses while any other restore volume, such as a kept `openmrs-data`, exists).
+  While it exists, `start`, `restart`, `update` and `run-service` refuse, with a message that
+  names the command that finishes it, and the archive and its `RESTORE.txt`, or says to use your
+  own backup: without it they would create the missing volumes empty, and an EMR would come up
+  blank and look healthy. To finish, run that command (after a partial removal, add
+  `--no-archive`: the archive already holds them all). To start anyway, remove the file: that is
+  the override.
 - **When it stops.** Before the removal nothing is deleted. A failure or an interrupt (Ctrl-C,
   SIGHUP, SIGTERM: run it in `tmux` or `screen`) after it removes what the run made, and leaves the
   marker and the instance stopped; the message says so, and names the archive. Its env files are
