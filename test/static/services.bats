@@ -123,6 +123,7 @@ assert_valid() {
     run jq -r '.services.petl.environment.PETL_MYSQL_OPTIONS' <<< "$output"
     assert_output --partial 'default_storage_engine%3DInnoDB&useUnicode=true'
     assert_output --partial 'serverTimezone=$${user.timezone}'   # `config` shows a literal $ as $$
+    assert_output --partial '&allowPublicKeyRetrieval=true'
     # single-quoted values in the instance's file stay literal
     cat > "$dir/openmrs-db.env" <<'ENV'
 OPENMRS_DB_PASSWORD='p$w #rd "q" `x` \y'
@@ -195,6 +196,20 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
     assert_success
     assert_output --partial 'OMRS_EXTRA_pih_config: haiti,haiti-test'
     refute_output --partial 'OMRS_EXTRA_PIH_CONFIG'
+}
+
+@test "openmrs lets Connector/J fetch caching_sha2_password's public key, and an instance can change the extra args" {
+    local dir="$BATS_TEST_TMPDIR/instance"
+    EXTRA_ENV=()
+    make_instance "$dir"
+    run instance_compose "$dir" openmrs-db,openmrs -- config --format json
+    assert_success
+    run jq -r '.services.openmrs.environment.OMRS_CONFIG_CONNECTION_EXTRA_ARGS' <<< "$output"
+    assert_output '&allowPublicKeyRetrieval=true'
+    echo "OPENMRS_DB_CONNECTION_EXTRA_ARGS='&useSSL=false'" >> "$dir/openmrs.env"
+    run instance_compose "$dir" openmrs-db,openmrs -- config --format json
+    run jq -r '.services.openmrs.environment.OMRS_CONFIG_CONNECTION_EXTRA_ARGS' <<< "$output"
+    assert_output '&useSSL=false'
 }
 
 @test "openmrs fails 'wait' as soon as it is unhealthy" {
