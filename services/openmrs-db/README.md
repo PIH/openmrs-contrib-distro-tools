@@ -67,7 +67,7 @@ the tests and the Puppet module take it from there. Why each option:
 - `sql_mode`: 8.4's default adds `ONLY_FULL_GROUP_BY`, which 5.6 does not have, so queries that ran there could fail. The set is 8.4's default (`STRICT_TRANS_TABLES`, `NO_ZERO_IN_DATE`, `NO_ZERO_DATE`,
   `ERROR_FOR_DIVISION_BY_ZERO`, `NO_ENGINE_SUBSTITUTION`) without `ONLY_FULL_GROUP_BY`. It is stricter than
   the `mysql:5.6` image's default (`NO_ENGINE_SUBSTITUTION` only): strict mode stays on deliberately, and
-  legacy data that breaks it is for the upgrade preflight to find and fix.
+  legacy data that breaks it is for [`openmrs-utils mysql-upgrade-preflight`](../../docs/utilities.md#the-utilities) to find and fix.
 
 Not set: `mysql_native_password` (not loaded in 8.4; accounts use `caching_sha2_password`, which the
 8.4 client and current connectors support), and `restrict_fk_on_non_standard_key` (not needed by any test so far, so it isn't added unless one shows it is).

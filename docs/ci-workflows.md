@@ -312,7 +312,7 @@ workflow](https://docs.github.com/en/actions/using-workflows/reusing-workflows) 
 `openmrs-docker` instance, attaches the `openmrs-smoke-tests` service, initializes it from a site's
 seed image (for fast startup), waits for OpenMRS to be ready, then runs the smoke-tests image
 against it over the instance's own Compose network, uploads the results as a
-`smoke-test-results-<instance>` artifact (`smoke-test-results-<instance>-mysql<tag>` for a `db_image_tag` other than `5.6`) (Maven's build/report output plus Selenium screenshots),
+`smoke-test-results-<instance>` artifact (Maven's build/report output plus Selenium screenshots; `smoke-test-results-<instance>-mysql<tag>` for a `db_image_tag` other than `5.6`),
 and tears everything down. It validates the built image/config in isolation, not any persistent
 deployed server — no external network access or secrets beyond Docker Hub credentials are required.
 A distro repo consumes it with a thin caller workflow, one job per site:
