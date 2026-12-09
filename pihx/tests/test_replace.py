@@ -1,6 +1,9 @@
-"""initialize --replace's set, against this checkout's services (services/), with Compose's model
-built from the instance's compose files here and Docker's volumes faked."""
+"""initialize --replace's set and the checks it runs before anything changes, against this
+checkout's services (services/), with Compose's model built from the instance's compose files here
+and Docker faked."""
 
+import contextlib
+import functools
 import json
 import os
 import subprocess
@@ -234,3 +237,209 @@ class ReplaceSetTest(TempDirTest):
         found = self.replace_set(["openmrs-db", "openmrs", "backups"],
                                  [("openmrs-db.sql.gz", "file"), ("openmrs.tar.gz", "file")])
         self.assertEqual(found, replace.ReplaceSet(replace=[], kept=[], staging=[]))
+
+
+class ChecksTest(ReplaceSetTest):
+    """The checks initialize --replace runs before anything changes, with Docker faked: its
+    containers (newest first, as `docker ps` lists them), images and volumes' sizes."""
+
+    def setUp(self):
+        super().setUp()
+        # {id, name, project, image, volumes}
+        self.containers = []
+        self.images_here = {"alpine:3.21"}
+        self.failing_pulls = set()
+        self.sizes = {}
+        self.entry_kb = "0"
+        self.devices = "2049\n2049\n"
+        self.config_images = ""
+        self.docker_calls = []
+        self.compose_calls = []
+
+    def fake_docker(self, argv, **kwargs):
+        self.docker_calls.append(argv[1:])
+        args = argv[1:]
+        if args[:2] == ["ps", "-a"]:
+            volume = args[args.index("--filter") + 1][len("volume="):]
+            found = [c for c in self.containers if volume in c["volumes"]]
+            if "-q" in args:
+                return done("".join(f"{c['id']}\n" for c in found))
+            return done("".join(f"{c['name']}\t{c['project']}\n" for c in found))
+        if args[:1] == ["inspect"]:
+            found = [c for c in self.containers if c["id"] == args[-1]]
+            return done(f"{found[0]['image']}\n" if found else "", returncode=0 if found else 1)
+        if args[:2] == ["image", "inspect"]:
+            return done(returncode=0 if args[2] in self.images_here else 1)
+        if args[:1] == ["pull"]:
+            if args[-1] in self.failing_pulls:
+                return subprocess.CompletedProcess([], 1, stdout="", stderr="manifest unknown")
+            self.images_here.add(args[-1])
+            return done()
+        if args[:1] == ["run"] and "du" in args:
+            volume = [a for a in args if a.startswith("type=volume,")][0].split(",")[1][7:]
+            return done(f"{self.sizes[volume]}\t/v\n")
+        if args[:1] == ["run"] and "stat" in args:
+            return done(self.devices)
+        if args[:1] == ["run"]:
+            return done(f"{self.entry_kb}\n")
+        return super().fake_docker(argv, **kwargs)
+
+    def restore(self, services_, entries):
+        for svc in services_:
+            write(self.home / "kz" / f"{svc}.env", "")
+        inst = instance.open(self.home, "kz", tools=TOOLS)
+        choices = initialize.choose(inst, Path("/source"), list(entries))
+        return initialize.Restore(inst, choices)
+
+    def patched(self, restore):
+        """Docker and Compose faked for <restore>'s instance."""
+        model = model_of(restore.base.compose_files() + restore.overlays, "kz")
+
+        def fake_run(compose_self, *args, **kwargs):
+            self.compose_calls.append(args)
+            if "--images" in args:
+                return done(self.config_images)
+            return done(json.dumps(model))
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(compose.Compose, "run", fake_run))
+        stack.enter_context(mock.patch.object(initialize.subprocess, "run", self.fake_docker))
+        return stack
+
+    def container(self, cid, name, project, image, *volumes):
+        self.containers.append({"id": cid, "name": name, "project": project, "image": image,
+                                "volumes": volumes})
+
+    def test_a_volume_mounted_by_another_project_is_refused(self):
+        self.container("c1", "kz-openmrs-db-1", "kz", "mysql:5.6", "kz_db-data")
+        self.container("c2", "inspect-db", "", "alpine:3.21", "kz_db-data")
+        self.container("c3", "other-db-1", "other", "mysql:8.4", "kz_db-data")
+        restore = self.restore(["openmrs-db"], [("openmrs-db.sql.gz", "file")])
+        with self.patched(restore):
+            found = replace.in_use_elsewhere(restore.inst, restore.env(),
+                                             ["kz_db-data", "kz_openmrs-data"])
+            self.assertEqual(found, {"kz_db-data": ["inspect-db", "other-db-1"]})
+            with self.assertRaises(CliError) as raised:
+                replace.check_in_use(restore.inst, restore.env(), ["kz_db-data"])
+        message = str(raised.exception)
+        self.assertIn("kz_db-data", message)
+        self.assertIn("inspect-db", message)
+        self.assertIn("other-db-1", message)
+        self.assertNotIn("kz-openmrs-db-1", message)
+        self.assertTrue(message.endswith("Nothing was changed."), message)
+
+    def test_project_containers_do_not_count_as_in_use(self):
+        self.container("c1", "kz-openmrs-db-1", "kz", "mysql:5.6", "kz_db-data")
+        restore = self.restore(["openmrs-db"], [("openmrs-db.sql.gz", "file")])
+        with self.patched(restore):
+            self.assertEqual(replace.in_use_elsewhere(restore.inst, restore.env(),
+                                                      ["kz_db-data"]), {})
+            replace.check_in_use(restore.inst, restore.env(), ["kz_db-data"])
+
+    def test_space_uses_the_replaced_volume_size_when_larger(self):
+        gb = 1024 * 1024
+        self.exist("kz_db-data", "kz_openmrs-data")
+        self.sizes = {"kz_db-data": 30 * gb}
+        self.entry_kb = str(gb)
+        os.environ["DISK_SPACE_FREE_KB"] = str(20 * gb)
+        restore = self.restore(["openmrs-db", "openmrs"], [("openmrs-db.sql.gz", "file")])
+        rset = replace.ReplaceSet(replace=["kz_db-data"], kept=["kz_openmrs-data"], staging=[])
+        with self.patched(restore):
+            minimums = replace.space_minimums(restore, rset)
+            self.assertEqual(minimums, {"openmrs-db": 30 * gb})
+            # Not measured: a kept volume.
+            self.assertFalse(any("kz_openmrs-data" in " ".join(c) for c in self.docker_calls))
+            # The entry's estimate alone passes.
+            initialize.check_space(restore.env(), restore.images, restore.choices)
+            with self.assertRaises(CliError) as raised:
+                initialize.check_space(restore.env(), restore.images, restore.choices,
+                                       minimum_kb=minimums)
+            self.assertIn("30.0G", str(raised.exception))
+            self.assertTrue(str(raised.exception).endswith("Nothing was changed."))
+            # The replaced volumes' space, freed by their removal, counts.
+            initialize.check_space(restore.env(), restore.images, restore.choices,
+                                   minimum_kb=minimums, freed_kb=30 * gb)
+
+    def test_space_counts_the_archive_only_on_the_same_filesystem(self):
+        gb = 1024 * 1024
+        self.entry_kb = str(gb)
+        os.environ["DISK_SPACE_FREE_KB"] = str(20 * gb)
+        restore = self.restore(["openmrs-db"], [("openmrs-db.sql.gz", "file")])
+        folder = self.root / "kz.replaced-x"
+        for devices, same in [("2049\n2049\n", True), ("2049\n66\n", False),
+                              (None, True)]:
+            with self.subTest(devices=devices), self.patched(restore):
+                self.devices = devices if devices else "garbage\n"
+                counted = replace.archive_on_docker_filesystem(restore.env(), restore.images,
+                                                               folder)
+                self.assertEqual(counted, same)
+                # It is measured where the archive goes: the nearest directory that exists.
+                stat = [c for c in self.docker_calls if "stat" in c][-1]
+                self.assertTrue(any(f'"source={self.root}",' in a for a in stat), stat)
+                check = functools.partial(
+                    initialize.check_space, restore.env(), restore.images, restore.choices,
+                    minimum_kb={"openmrs-db": 10 * gb}, freed_kb=10 * gb,
+                    archive_kb=25 * gb if counted else 0)
+                if same:
+                    with self.assertRaises(CliError):
+                        check()
+                else:
+                    check()
+
+    def test_a_missing_image_is_pulled_and_a_failed_pull_refuses(self):
+        restore = self.restore(["openmrs-db"], [("openmrs-db.sql.7z", "file")])
+        self.config_images = "alpine:3.21\nmysql:8.4\n"
+        with self.patched(restore), \
+                mock.patch.object(replace.images_module, "ensure") as ensure:
+            replace.check_images(restore)
+            ensure.assert_called_once_with(restore.compose)
+            images = [c for c in self.compose_calls if "--images" in c]
+            self.assertEqual(len(images), 1)
+            self.assertIn("restore-mysql-dump-archive", images[0])
+            self.assertIn("openmrs-db", images[0])
+            self.assertEqual([c for c in self.docker_calls if c[0] == "pull"],
+                             [["pull", "-q", "mysql:8.4"]])
+
+            self.images_here = {"alpine:3.21"}
+            self.failing_pulls = {"mysql:8.4"}
+            with self.assertRaises(CliError) as raised:
+                replace.check_images(restore)
+        self.assertIn("mysql:8.4", str(raised.exception))
+        self.assertTrue(str(raised.exception).endswith("Nothing was changed."))
+
+    def test_env_change_is_refused(self):
+        restore = self.restore(["openmrs-db", "openmrs"], [("openmrs-db.sql.gz", "file")])
+        inst = restore.inst
+        write(inst.dir / "openmrs-db.override.yaml", "services: {}\n")
+        snapshot = replace.snapshot_env(inst)
+        self.assertEqual(sorted(p.name for p in snapshot),
+                         ["openmrs-db.env", "openmrs-db.override.yaml", "openmrs.env"])
+        # Other files of the instance directory aren't its settings.
+        write(inst.dir / ".initialize-incomplete", "x")
+        replace.check_env_unchanged(inst, snapshot, "before the stop")
+        for change, name in [(lambda: write(inst.dir / "openmrs-db.env", "TAG=5.6\n"),
+                              "openmrs-db.env"),
+                             (lambda: write(inst.dir / "new.env", ""), "new.env"),
+                             (lambda: (inst.dir / "openmrs-db.override.yaml").unlink(),
+                              "openmrs-db.override.yaml")]:
+            with self.subTest(name=name):
+                for path, content in snapshot.items():
+                    path.write_bytes(content)
+                for path in inst.dir.glob("new.env"):
+                    path.unlink()
+                change()
+                with self.assertRaises(CliError) as raised:
+                    replace.check_env_unchanged(inst, snapshot, "before the removal")
+                self.assertEqual(
+                    str(raised.exception),
+                    f"{inst.dir / name} changed since initialize started (before the removal): "
+                    "something else is managing kz's files (hold it first). Nothing was deleted.")
+
+    def test_last_images_without_containers_is_none(self):
+        # Newest first: the latest container's image.
+        self.container("c2", "kz-openmrs-db-1", "kz", "mysql:8.4", "kz_db-data")
+        self.container("c1", "kz-openmrs-db-old", "kz", "mysql:5.6", "kz_db-data")
+        restore = self.restore(["openmrs-db"], [("openmrs-db.sql.gz", "file")])
+        with self.patched(restore):
+            found = replace.last_images(restore.inst, restore.env(),
+                                        ["kz_db-data", "kz_openmrs-data"])
+        self.assertEqual(found, {"kz_db-data": "mysql:8.4", "kz_openmrs-data": None})

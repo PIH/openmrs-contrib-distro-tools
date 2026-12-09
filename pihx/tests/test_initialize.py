@@ -125,6 +125,52 @@ class ToolImagesTest(InitializeTest):
             "PERCONA_IMAGE_84": "percona/percona-xtrabackup:8.4"})
 
 
+class CheckSpaceTest(InitializeTest):
+    """check_space as plain initialize calls it, without --replace's arguments."""
+
+    def setUp(self):
+        super().setUp()
+        self.choices = self.choose(("db.sql", "file"))
+        self.images = {"ALPINE_IMAGE": "alpine:3.21"}
+        self.size, self.df = "2048\n", ""
+        self.runs = []
+
+    def fake_docker(self, argv, **kwargs):
+        self.runs.append(argv[1:])
+        if "df" in argv:
+            return done(self.df)
+        return done(self.size)
+
+    def check(self):
+        err = io.StringIO()
+        with mock.patch.object(initialize.subprocess, "run", self.fake_docker), \
+                contextlib.redirect_stderr(err):
+            initialize.check_space({}, self.images, self.choices)
+        return err.getvalue()
+
+    def test_without_the_new_arguments_it_behaves_as_before(self):
+        self.set_env({"DISK_SPACE_FREE_KB": "2000"})
+        with self.assertRaises(CliError) as raised:
+            self.check()
+        self.assertEqual(str(raised.exception),
+                         "not enough disk space on Docker's volumes: restoring the instance's "
+                         "volumes needs about 2.0M (plus 10%), and 2.0M is free. Free up space, "
+                         "or set SKIP_DISK_SPACE_CHECK=true to go ahead anyway.")
+        self.set_env({"DISK_SPACE_FREE_KB": "3000"})
+        self.assertEqual(self.check(), "Disk space: restoring the instance's volumes needs about "
+                                       "2.0M; 2.9M free on Docker's volumes.\n")
+        # Measured in a container on Docker's volumes when not given.
+        self.set_env({})
+        self.df = ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+                   "/dev/sda1 100 1 1000 1% /v\n")
+        with self.assertRaises(CliError):
+            self.check()
+        self.assertIn(["run", "--rm", "-v", "/v", "alpine:3.21", "df", "-Pk", "/v"], self.runs)
+        self.size = "x\n"
+        self.assertEqual(self.check(), "warning: couldn't estimate the disk space restoring the "
+                                       "instance's volumes needs; not checked.\n")
+
+
 class FromDirectoryTest(InitializeTest):
     def test_the_launchers_resolved_directory_is_used(self):
         folder = self.root / "elsewhere"

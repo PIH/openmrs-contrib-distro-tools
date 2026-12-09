@@ -337,12 +337,29 @@ def _is_dir_entry(choice):
 _human = volumes_module.human
 
 
-def check_space(env, images, choices):
+def check_space(env, images, choices, minimum_kb=None, freed_kb=0, archive_kb=0):
     """Refuses, before any volume exists, if Docker's volumes clearly haven't room (as
     utils/lib/disk-space.sh: needs plus 10%; SKIP_DISK_SPACE_CHECK=true skips it,
-    DISK_SPACE_FREE_KB replaces the free space, for tests)."""
+    DISK_SPACE_FREE_KB replaces the free space, for tests).
+
+    With --replace, <minimum_kb> is {service: the measured size of its replaced volumes}: each
+    service needs at least that, since the old data is a better guide than the entry's estimate (a
+    gzip's size wraps at 4 GiB; an imported database outgrows its dump). The removal frees
+    <freed_kb>, and an archive on Docker's filesystem takes <archive_kb> of it (the caller passes 0
+    when it is elsewhere)."""
     what = "restoring the instance's volumes"
     sizes = [_size_kb(env, images, c) for c in choices]
+    if minimum_kb is not None:
+        for i, choice in enumerate(choices):
+            minimum = minimum_kb.get(choice.service.name)
+            if minimum is None:
+                continue
+            if sizes[i] is None:
+                note(f"warning: couldn't estimate the disk space {choice.service.name}'s entry "
+                     "needs; checking the size of its replaced volumes instead.")
+                sizes[i] = minimum
+            else:
+                sizes[i] = max(sizes[i], minimum)
     if any(s is None for s in sizes):
         note(f"warning: couldn't estimate the disk space {what} needs; not checked.")
         return
@@ -362,12 +379,24 @@ def check_space(env, images, choices):
         note("warning: couldn't measure the free space on Docker's volumes; not checked.")
         return
     free = int(free)
-    if free < needed + needed // 10:
+    if minimum_kb is None:
+        if free < needed + needed // 10:
+            raise CliError(f"not enough disk space on Docker's volumes: {what} needs about "
+                           f"{_human(needed)} (plus 10%), and {_human(free)} is free. Free up "
+                           "space, or set SKIP_DISK_SPACE_CHECK=true to go ahead anyway.")
+        note(f"Disk space: {what} needs about {_human(needed)}; {_human(free)} free on Docker's "
+             "volumes.")
+        return
+    available = free + freed_kb - archive_kb
+    counted = (f"{_human(free)} free now, plus {_human(freed_kb)} the replaced volumes free"
+               + (f", less {_human(archive_kb)} for their archive" if archive_kb else ""))
+    if available < needed + needed // 10:
         raise CliError(f"not enough disk space on Docker's volumes: {what} needs about "
-                       f"{_human(needed)} (plus 10%), and {_human(free)} is free. Free up space, "
-                       "or set SKIP_DISK_SPACE_CHECK=true to go ahead anyway.")
-    note(f"Disk space: {what} needs about {_human(needed)}; {_human(free)} free on Docker's "
-         "volumes.")
+                       f"{_human(needed)} (plus 10%), and {_human(max(available, 0))} will be "
+                       f"free ({counted}). Free up space, or set SKIP_DISK_SPACE_CHECK=true to "
+                       "go ahead anyway. Nothing was changed.")
+    note(f"Disk space: {what} needs about {_human(needed)}; {_human(available)} will be free on "
+         f"Docker's volumes ({counted}).")
 
 
 # --- the restore ----------------------------------------------------------------------------------
