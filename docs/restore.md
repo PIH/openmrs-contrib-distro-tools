@@ -263,7 +263,14 @@ and triggers match the source and that a trigger fires. It also covers a `DATETI
 `0000-00-00 00:00:00`, which 5.6 allowed and the 8.4 options (`NO_ZERO_DATE`, strict mode) don't:
 the row loads, with no error or warning, because `mysqldump` writes `SQL_MODE='NO_AUTO_VALUE_ON_ZERO'`
 at the top of the dump and the import runs under that, not the server's mode. The row is there
-afterwards as it was. New writes of a zero date are refused by the 8.4 server's mode, as intended.
+afterwards as it was.
+
+Strict mode applies to what happens next, and the same test records it. On the loaded row, an update of
+another column works, and so does `SET date = date` (nothing changes). An update that writes the zero
+date as part of a changed row, and an insert of a new zero date, fail with error 1292 (`Incorrect
+datetime value`). So an application that rewrites every column of such a row (Hibernate does) will
+fail on it. Count these rows with `openmrs-utils mysql-upgrade-preflight` and fix them (set a real date
+or NULL) before or after the move.
 
 ## Disk space
 

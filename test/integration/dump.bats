@@ -221,8 +221,8 @@ fingerprint_section() { # <file> <section>
     docker exec "$src" mysql -h127.0.0.1 -uroot -popenmrs openmrs -e "
         DROP DATABASE malawi;
         SET SESSION sql_mode='';
-        CREATE TABLE openmrs.visit (id INT PRIMARY KEY, started DATETIME NOT NULL) ENGINE=InnoDB;
-        INSERT INTO openmrs.visit VALUES (1, '0000-00-00 00:00:00'), (2, '2026-09-01 10:00:00');
+        CREATE TABLE openmrs.visit (id INT PRIMARY KEY, started DATETIME NOT NULL, note VARCHAR(10)) ENGINE=InnoDB;
+        INSERT INTO openmrs.visit VALUES (1, '0000-00-00 00:00:00', NULL), (2, '2026-09-01 10:00:00', NULL);
         CREATE TABLE openmrs.visit_log (id INT) ENGINE=InnoDB;
         CREATE DEFINER='legacy'@'%' FUNCTION openmrs.answer() RETURNS INT DETERMINISTIC RETURN 42;
         CREATE DEFINER='legacy'@'%' SQL SECURITY DEFINER VIEW openmrs.visit_ids AS SELECT id FROM openmrs.visit;
@@ -234,6 +234,8 @@ fingerprint_section() { # <file> <section>
     # why the zero date loads under the 8.4 server's strict mode: the dump sets its own session mode
     run grep -cF "SQL_MODE='NO_AUTO_VALUE_ON_ZERO'" out.sql
     assert_output 1
+    run grep -c DEFINER= out.sql
+    assert_output 0
 
     NAME="$(instance)"
     create_instance "$NAME" --services=openmrs-db
@@ -258,6 +260,41 @@ fingerprint_section() { # <file> <section>
     assert_output $'1\t42'
     run mysql_exec "$NAME-openmrs-db" openmrs 'SELECT CAST(started AS CHAR) FROM openmrs.visit WHERE id = 1'
     assert_output '0000-00-00 00:00:00'
-    run mysql_exec "$NAME-openmrs-db" openmrs 'INSERT INTO openmrs.visit VALUES (3, "2026-09-02 10:00:00"); SELECT id FROM openmrs.visit_log WHERE id = 3; SELECT id FROM openmrs.visit_ids WHERE id = 3'
+    run mysql_exec "$NAME-openmrs-db" openmrs 'INSERT INTO openmrs.visit VALUES (3, "2026-09-02 10:00:00", NULL); SELECT id FROM openmrs.visit_log WHERE id = 3; SELECT id FROM openmrs.visit_ids WHERE id = 3'
     assert_output $'3\n3'
+}
+
+# What the 8.4 server's strict mode does to the zero-date row once it is loaded.
+@test "on 8.4, a restored zero date can't be written back or newly inserted, but other columns update" {
+    local src set_file="$REPO_ROOT/services/openmrs-db/mysql-8.4.env"
+    src="$(res src56)"
+    start_source_db "$src"
+    docker exec "$src" mysql -h127.0.0.1 -uroot -popenmrs openmrs -e "
+        SET SESSION sql_mode='';
+        CREATE TABLE openmrs.visit (id INT PRIMARY KEY, started DATETIME NOT NULL, note VARCHAR(10)) ENGINE=InnoDB;
+        INSERT INTO openmrs.visit VALUES (1, '0000-00-00 00:00:00', NULL);" 2>/dev/null
+    MYSQL_PASSWORD=openmrs "$UTILS/backup-mysqldump.sh" --container="$src" --output=out.sql 2>/dev/null
+    NAME="$(instance)"
+    create_instance "$NAME" --services=openmrs-db
+    cat "$set_file" >> "$(env_file_of "$NAME" openmrs-db)"
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
+    run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
+    assert_success
+    "$BIN/openmrs-docker" "$NAME" start >/dev/null 2>&1
+    wait_for_mysql "$NAME-openmrs-db" root openmrs
+    local c="$NAME-openmrs-db"
+    sql8() { docker exec "$c" mysql -h127.0.0.1 -uroot -popenmrs openmrs -e "$1" 2>&1 | grep -v 'Using a password'; }
+
+    # an update that leaves the zero date alone works, and so does one that sets the column to the value it has
+    run sql8 "UPDATE visit SET note = 'x' WHERE id = 1; SELECT note FROM visit WHERE id = 1"
+    assert_output $'note\nx'
+    run sql8 "UPDATE visit SET started = started WHERE id = 1"
+    assert_output ''
+    # but writing the zero date as part of a changed row, or inserting one, is refused (error 1292)
+    run sql8 "UPDATE visit SET note = 'y', started = '0000-00-00 00:00:00' WHERE id = 1"
+    assert_output --partial 'ERROR 1292'
+    run sql8 "INSERT INTO visit VALUES (5, '0000-00-00 00:00:00', NULL)"
+    assert_output --partial 'ERROR 1292'
+    run sql8 "SELECT note FROM visit WHERE id = 1"
+    assert_output $'note\nx'
 }
