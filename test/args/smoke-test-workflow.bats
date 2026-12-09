@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # execute-pihemr-smoke-tests.yml's db_image_tag input: it defaults to 5.6, reaches the Create instance step as
-# OPENMRS_DB_IMAGE_TAG, and for an 8.x tag the db-options step adds the lines of services/openmrs-db/mysql-8.4.env to
+# OPENMRS_DB_IMAGE_TAG, and for an 8.4 or 8.4.x tag the db-options step adds the lines of services/openmrs-db/mysql-8.4.env to
 # $GITHUB_ENV (so the create step captures them), without the workflow holding the values itself.
 
 load ../helpers
@@ -40,7 +40,7 @@ db_options() { # <tag>
     assert_output '1G'
 }
 
-@test "an 8.x tag adds every OPENMRS_DB_OPT_ line of mysql-8.4.env to GITHUB_ENV" {
+@test "an 8.4 tag adds every OPENMRS_DB_OPT_ line of mysql-8.4.env to GITHUB_ENV" {
     db_options 8.4
     assert_success
     run cat "$BATS_TEST_TMPDIR/github-env"
@@ -57,4 +57,20 @@ db_options() { # <tag>
 @test "the workflow doesn't hold the 8.4 option values itself" {
     run grep -E 'utf8mb3|NO_ZERO_DATE' "$REPO_ROOT/.github/workflows/$WORKFLOW"
     assert_failure
+}
+
+@test "an 8.4.x tag adds the same lines" {
+    db_options 8.4.3
+    assert_success
+    run cat "$BATS_TEST_TMPDIR/github-env"
+    assert_output "$(grep '^OPENMRS_DB_OPT_' "$REPO_ROOT/services/openmrs-db/mysql-8.4.env")"
+}
+
+@test "another 8.x tag adds nothing: only 8.4 has a tested option set" {
+    for tag in 8.0 8.40 8.41.0; do
+        db_options "$tag"
+        assert_success
+        run cat "$BATS_TEST_TMPDIR/github-env"
+        assert_output ""
+    done
 }

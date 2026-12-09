@@ -20,7 +20,7 @@ on:
         required: true
         type: string
       db_image_tag:
-        description: Tag of the MySQL image for the openmrs-db service (e.g. 5.6 or 8.4). A tag starting with "8." also applies the server options in services/openmrs-db/mysql-8.4.env.
+        description: Tag of the MySQL image for the openmrs-db service (e.g. 5.6 or 8.4). 8.4 or an 8.4.x tag also applies the server options in services/openmrs-db/mysql-8.4.env; no other version has a tested option set.
         required: false
         type: string
         default: '5.6'
@@ -64,15 +64,16 @@ jobs:
           INSTANCE_NAME=$(echo "${{ inputs.instance_name }}" | tr '[:upper:]' '[:lower:]')
           echo "INSTANCE_NAME=$INSTANCE_NAME" >> $GITHUB_ENV
 
-      # An 8.x server needs the options in mysql-8.4.env (the one copy). Going into GITHUB_ENV, the create step
-      # captures them into the instance env like its other OPENMRS_DB_OPT_ settings.
+      # An 8.4 server needs the options in mysql-8.4.env (the one copy); no other version has a tested set.
+      # Going into GITHUB_ENV, the create step captures them into the instance env like its other
+      # OPENMRS_DB_OPT_ settings.
       - name: Add MySQL 8.4 server options
         id: db-options
         env:
           DB_IMAGE_TAG: ${{ inputs.db_image_tag }}
         run: |
           case "$DB_IMAGE_TAG" in
-            8.*) grep '^OPENMRS_DB_OPT_' .openmrs-contrib-distro-tools/services/openmrs-db/mysql-8.4.env >> "$GITHUB_ENV" ;;
+            8.4|8.4.*) grep '^OPENMRS_DB_OPT_' .openmrs-contrib-distro-tools/services/openmrs-db/mysql-8.4.env >> "$GITHUB_ENV" ;;
           esac
 
       - name: Login to Docker Hub

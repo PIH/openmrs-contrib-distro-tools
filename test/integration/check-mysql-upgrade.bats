@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# mysql-upgrade-preflight reports what in a MySQL 5.6 database MySQL 8.4 rejects, without row values.
+# check-mysql-upgrade reports what in a MySQL 5.6 database MySQL 8.4 rejects, without row values.
 
 load ../helpers
 
@@ -33,10 +33,10 @@ teardown_file() { common_teardown_file; }
 setup() { cd "$BATS_TEST_TMPDIR"; }
 teardown() { common_teardown; }
 
-preflight() { MYSQL_PASSWORD=openmrs "$UTILS/mysql-upgrade-preflight.sh" "$@"; }
+check() { MYSQL_PASSWORD=openmrs "$UTILS/check-mysql-upgrade.sh" "$@"; }
 
 @test "reports each legacy problem by schema object name, and no row values" {
-    run preflight --container="$LEGACY_DB"
+    run check --container="$LEGACY_DB"
     assert_success
     # Row 1 holds a zero datetime and a zero-month date.
     assert_line $'zero_dates\t1\tpatient_note.date_created'
@@ -60,14 +60,14 @@ preflight() { MYSQL_PASSWORD=openmrs "$UTILS/mysql-upgrade-preflight.sh" "$@"; }
 }
 
 @test "--skip-utf8 leaves out invalid_utf8" {
-    run preflight --container="$LEGACY_DB" --skip-utf8
+    run check --container="$LEGACY_DB" --skip-utf8
     assert_success
     refute_line --regexp '^invalid_utf8'
     assert_line --partial zero_dates
 }
 
 @test "a clean database reports 0 for every check" {
-    run preflight --container="$CLEAN_DB"
+    run check --container="$CLEAN_DB"
     assert_success
     for check in zero_dates zero_defaults non_innodb_tables broken_views invalid_utf8 reserved_names; do
         assert_line $"$check"$'\t0\t-'
@@ -80,7 +80,7 @@ preflight() { MYSQL_PASSWORD=openmrs "$UTILS/mysql-upgrade-preflight.sh" "$@"; }
     local db
     db="$(res db84)"
     start_source_db "$db" mysql:8.4
-    run preflight --container="$db"
+    run check --container="$db"
     assert_success
     for check in zero_dates zero_defaults non_innodb_tables definers broken_views invalid_utf8 reserved_names; do
         assert_line $"$check"$'\t0\t-'
@@ -93,13 +93,13 @@ preflight() { MYSQL_PASSWORD=openmrs "$UTILS/mysql-upgrade-preflight.sh" "$@"; }
     docker run -d --name "$db" -p 127.0.0.1::3306 -e MYSQL_ROOT_PASSWORD=openmrs -e MYSQL_DATABASE=openmrs "$MYSQL_IMAGE" >/dev/null
     wait_for_mysql "$db" root openmrs
     port=$(docker port "$db" 3306/tcp | head -1 | sed 's/.*://')
-    run preflight --host=127.0.0.1 --port="$port"
+    run check --host=127.0.0.1 --port="$port"
     assert_success
     assert_line $'zero_dates\t0\t-'
 }
 
 @test "a database that isn't there is an error" {
-    run preflight --container="$CLEAN_DB" --database=nope
+    run check --container="$CLEAN_DB" --database=nope
     assert_failure
     assert_output --partial 'no database nope'
 }
@@ -113,7 +113,7 @@ preflight() { MYSQL_PASSWORD=openmrs "$UTILS/mysql-upgrade-preflight.sh" "$@"; }
     mysql_exec "$db" openmrs "CREATE TABLE openmrs.lost_visits (id INT, visit_date DATE) ENGINE=MyISAM;
         FLUSH TABLES;"
     docker exec "$db" rm /var/lib/mysql/openmrs/lost_visits.MYD
-    run preflight --container="$db"
+    run check --container="$db"
     assert_success
     assert_line $'zero_dates\tERROR\t-'
     assert_line $'non_innodb_tables\t1\tlost_visits MyISAM'

@@ -4,7 +4,7 @@
 # before each migration. It reports, it doesn't judge, and it never changes anything. No row values
 # are written, only counts and schema object names.
 #
-# Usage: openmrs-utils mysql-upgrade-preflight (--container=<name> | --host=<host> [--port=3306]
+# Usage: openmrs-utils check-mysql-upgrade (--container=<name> | --host=<host> [--port=3306]
 #            [--client-image=<MYSQL_CLIENT_IMAGE>] [--user=root]) [--database=openmrs] [--skip-utf8]
 #   --database    the OpenMRS database to check (default openmrs)
 #   --skip-utf8   leave out invalid_utf8, which reads every character column and can take a long
