@@ -12,7 +12,7 @@ from unittest import mock
 
 from pihx import compose, instance, services
 from pihx.commands import CliError, initialize, replace
-from pihx.tests.fixtures import TempDirTest, add_service, write
+from pihx.tests.fixtures import TempDirTest, add_service, two_service_instance, write
 
 TOOLS = Path(__file__).resolve().parents[2]
 
@@ -251,7 +251,6 @@ class ChecksTest(ReplaceSetTest):
         self.failing_pulls = set()
         self.sizes = {}
         self.entry_kb = "0"
-        self.devices = "2049\n2049\n"
         self.config_images = ""
         self.docker_calls = []
         self.compose_calls = []
@@ -278,8 +277,6 @@ class ChecksTest(ReplaceSetTest):
         if args[:1] == ["run"] and "du" in args:
             volume = [a for a in args if a.startswith("type=volume,")][0].split(",")[1][7:]
             return done(f"{self.sizes[volume]}\t/v\n")
-        if args[:1] == ["run"] and "stat" in args:
-            return done(self.devices)
         if args[:1] == ["run"]:
             return done(f"{self.entry_kb}\n")
         return super().fake_docker(argv, **kwargs)
@@ -359,31 +356,24 @@ class ChecksTest(ReplaceSetTest):
             initialize.check_space(restore.env(), restore.images, restore.choices,
                                    minimum_kb=minimums, freed_kb=30 * gb)
 
-    def test_space_counts_the_archive_only_on_the_same_filesystem(self):
+    def test_space_always_counts_the_archive(self):
+        # Wherever it goes: two filesystems can't be told apart reliably (btrfs subvolumes, ZFS
+        # datasets of one pool), so it's taken to share Docker's disk.
         gb = 1024 * 1024
         self.entry_kb = str(gb)
         os.environ["DISK_SPACE_FREE_KB"] = str(20 * gb)
         restore = self.restore(["openmrs-db"], [("openmrs-db.sql.gz", "file")])
-        folder = self.root / "kz.replaced-x"
-        for devices, same in [("2049\n2049\n", True), ("2049\n66\n", False),
-                              (None, True)]:
-            with self.subTest(devices=devices), self.patched(restore):
-                self.devices = devices if devices else "garbage\n"
-                counted = replace.archive_on_docker_filesystem(restore.env(), restore.images,
-                                                               folder)
-                self.assertEqual(counted, same)
-                # It is measured where the archive goes: the nearest directory that exists.
-                stat = [c for c in self.docker_calls if "stat" in c][-1]
-                self.assertTrue(any(f'"source={self.root}",' in a for a in stat), stat)
-                check = functools.partial(
-                    initialize.check_space, restore.env(), restore.images, restore.choices,
-                    minimum_kb={"openmrs-db": 10 * gb}, freed_kb=10 * gb,
-                    archive_kb=25 * gb if counted else 0)
-                if same:
-                    with self.assertRaises(CliError):
-                        check()
-                else:
-                    check()
+        check = functools.partial(initialize.check_space, restore.env(), restore.images,
+                                  restore.choices, minimum_kb={"openmrs-db": 10 * gb},
+                                  freed_kb=10 * gb)
+        with self.patched(restore):
+            check(archive_kb=0)
+            with self.assertRaises(CliError) as raised:
+                check(archive_kb=25 * gb)
+        self.assertIn("less 25.0G for their archive", str(raised.exception))
+        self.assertIn("assumed to be on Docker's disk", str(raised.exception))
+        self.assertTrue(str(raised.exception).endswith("Nothing was changed."))
+        self.assertFalse(any("stat" in c for c in self.docker_calls))
 
     def test_a_missing_image_is_pulled_and_a_failed_pull_refuses(self):
         restore = self.restore(["openmrs-db"], [("openmrs-db.sql.7z", "file")])
@@ -407,32 +397,49 @@ class ChecksTest(ReplaceSetTest):
         self.assertTrue(str(raised.exception).endswith("Nothing was changed."))
 
     def test_env_change_is_refused(self):
-        restore = self.restore(["openmrs-db", "openmrs"], [("openmrs-db.sql.gz", "file")])
-        inst = restore.inst
-        write(inst.dir / "openmrs-db.override.yaml", "services: {}\n")
-        snapshot = replace.snapshot_env(inst)
-        self.assertEqual(sorted(p.name for p in snapshot),
-                         ["openmrs-db.env", "openmrs-db.override.yaml", "openmrs.env"])
-        # Other files of the instance directory aren't its settings.
-        write(inst.dir / ".initialize-incomplete", "x")
-        replace.check_env_unchanged(inst, snapshot, "before the stop")
-        for change, name in [(lambda: write(inst.dir / "openmrs-db.env", "TAG=5.6\n"),
-                              "openmrs-db.env"),
-                             (lambda: write(inst.dir / "new.env", ""), "new.env"),
-                             (lambda: (inst.dir / "openmrs-db.override.yaml").unlink(),
-                              "openmrs-db.override.yaml")]:
+        # Every file Compose reads for the instance: its own and the tools checkout's, which
+        # configuration management may update too.
+        cases = [(lambda i: write(i.dir / "db.env", "TAG=5.6\n"), "home/kz/db.env"),
+                 (lambda i: write(i.dir / "new.env", ""), "home/kz/new.env"),
+                 (lambda i: (i.dir / "app.override.yaml").unlink(), "home/kz/app.override.yaml"),
+                 (lambda i: write(i.tools / "instance.env.defaults", "TZ=x\n"),
+                  "tools/instance.env.defaults"),
+                 (lambda i: write(i.tools / "services" / "db" / "env.defaults", "X=1\n"),
+                  "tools/services/db/env.defaults"),
+                 (lambda i: write(i.tools / "services" / "db" / "compose.yaml", "services: {}\n"),
+                  "tools/services/db/compose.yaml"),
+                 (lambda i: write(i.tools / "services" / "app" / "with-db.yaml", "x: 1\n"),
+                  "tools/services/app/with-db.yaml")]
+        for n, (change, name) in enumerate(cases):
             with self.subTest(name=name):
-                for path, content in snapshot.items():
-                    path.write_bytes(content)
-                for path in inst.dir.glob("new.env"):
-                    path.unlink()
-                change()
+                root = self.root / f"case{n}"
+                home, tools = two_service_instance(root)
+                inst = instance.open(home, "kz", tools=tools)
+                snapshot = replace.snapshot_env(inst)
+                # Other files of the instance directory aren't its settings.
+                write(inst.dir / ".initialize-incomplete", "x")
+                write(inst.dir / "notes.txt", "changed\n")
+                replace.check_env_unchanged(inst, snapshot, "before the stop")
+                change(inst)
                 with self.assertRaises(CliError) as raised:
                     replace.check_env_unchanged(inst, snapshot, "before the removal")
                 self.assertEqual(
                     str(raised.exception),
-                    f"{inst.dir / name} changed since initialize started (before the removal): "
+                    f"{root / name} changed since initialize started (before the removal): "
                     "something else is managing kz's files (hold it first). Nothing was deleted.")
+
+    def test_a_file_that_vanishes_while_read_is_a_change(self):
+        home, tools = two_service_instance(self.root)
+        inst = instance.open(home, "kz", tools=tools)
+        gone = inst.dir / "gone.env"
+        listed = [*replace.archive_module.instance_files(inst), gone]
+        # Listed, then removed before it is read.
+        with mock.patch.object(replace.archive_module, "instance_files", return_value=listed):
+            snapshot = replace.snapshot_env(inst)
+            write(gone, "")
+            with self.assertRaises(CliError) as raised:
+                replace.check_env_unchanged(inst, snapshot, "before the stop")
+        self.assertIn(f"{gone} changed", str(raised.exception))
 
     def test_last_images_without_containers_is_none(self):
         # Newest first: the latest container's image.

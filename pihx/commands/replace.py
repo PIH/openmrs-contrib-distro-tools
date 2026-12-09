@@ -13,7 +13,6 @@ images, env files), with what it records of the old volumes (their last image)."
 import dataclasses
 import subprocess
 import sys
-from pathlib import Path
 
 from pihx import compose as compose_module
 from pihx import images as images_module
@@ -248,25 +247,6 @@ def space_minimums(restore, rset, sizes=None):
     return minimums
 
 
-def archive_on_docker_filesystem(env, images, folder):
-    """Whether the archive directory <folder> (or, until it is made, the nearest directory above it)
-    is on the filesystem of Docker's volumes, so the archive takes space the restore needs. Told
-    from the device of each, as a container sees them, as check_space measures the free space.
-    When it can't be told, it is taken to be the same: that never overstates the free space."""
-    here = Path(folder)
-    while not here.is_dir() and here != here.parent:
-        here = here.parent
-    result = _docker(env, "run", "--rm", "-v", "/v",
-                     "--mount", f'type=bind,"source={here}",target=/a,readonly',
-                     images["ALPINE_IMAGE"], "stat", "-c", "%d", "/v", "/a")
-    devices = result.stdout.split() if result.returncode == 0 else []
-    if len(devices) != 2 or not all(d.isdigit() for d in devices):
-        note(f"warning: couldn't tell whether {folder} is on the filesystem of "
-             "Docker's volumes; counting the archive against their free space.")
-        return True
-    return devices[0] == devices[1]
-
-
 def check_images(restore):
     """Every image the restore runs is here, before anything changes: this repo's
     (images_module.ensure), and those of the containers it runs and their dependencies, pulled if
@@ -294,16 +274,33 @@ def check_images(restore):
                            f"{(pulled.stderr or '').strip()}. Nothing was changed.")
 
 
+def _settings_files(inst):
+    """Every file Compose reads for <inst>: its env and override files (any in its directory, so a
+    new one shows too), and the tools checkout's env defaults and compose files, which
+    configuration management may update as well."""
+    files = set(archive_module.instance_files(inst)) | set(inst.env_files())
+    files |= set(compose_module.Compose(inst).compose_files())
+    return sorted(files)
+
+
+def _read(path):
+    """<path>'s bytes, or None if it isn't there (it may go between being listed and read)."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
 def snapshot_env(inst):
-    """{path: bytes} of <inst>'s env and override files, as the run began."""
-    return {p: p.read_bytes() for p in archive_module.instance_files(inst)}
+    """{path: bytes, or None if missing} of the files Compose reads for <inst>, as the run began."""
+    return {p: _read(p) for p in _settings_files(inst)}
 
 
 def check_env_unchanged(inst, snapshot, when):
-    """Refuses if any env or override file was edited, added or removed since <snapshot>: the
-    checks were made against those settings, and whatever changed them (e.g. configuration
+    """Refuses if any file Compose reads for <inst> was edited, added or removed since <snapshot>:
+    the checks were made against those settings, and whatever changed them (e.g. configuration
     management, not held) would start the instance on the old ones once the lock is released."""
-    now = {p: p.read_bytes() for p in archive_module.instance_files(inst)}
+    now = {p: _read(p) for p in _settings_files(inst)}
     for path in sorted(set(snapshot) | set(now)):
         if snapshot.get(path) != now.get(path):
             raise CliError(f"{path} changed since initialize started ({when}): something else is "

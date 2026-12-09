@@ -344,21 +344,25 @@ def check_space(env, images, choices, minimum_kb=None, freed_kb=0, archive_kb=0)
 
     With --replace, <minimum_kb> is {service: the measured size of its replaced volumes}: each
     service needs at least that, since the old data is a better guide than the entry's estimate (a
-    gzip's size wraps at 4 GiB; an imported database outgrows its dump). The removal frees
-    <freed_kb>, and an archive on Docker's filesystem takes <archive_kb> of it (the caller passes 0
-    when it is elsewhere)."""
+    gzip's size wraps at 4 GiB; an imported database outgrows its dump), and an entry that can't
+    be estimated no longer skips the check for the others. The removal frees <freed_kb>; the
+    archive, <archive_kb> (0 without one), is always taken to share Docker's disk, since two
+    filesystems can't be told apart reliably (btrfs subvolumes, ZFS datasets of one pool). That
+    may refuse when the archive is on another disk; it never passes when it shouldn't."""
     what = "restoring the instance's volumes"
     sizes = [_size_kb(env, images, c) for c in choices]
     if minimum_kb is not None:
         for i, choice in enumerate(choices):
             minimum = minimum_kb.get(choice.service.name)
-            if minimum is None:
-                continue
             if sizes[i] is None:
+                if minimum is None:
+                    instead = "not counted"
+                else:
+                    instead = "counting the size of its replaced volumes instead"
                 note(f"warning: couldn't estimate the disk space {choice.service.name}'s entry "
-                     "needs; checking the size of its replaced volumes instead.")
-                sizes[i] = minimum
-            else:
+                     f"needs; {instead}.")
+                sizes[i] = minimum or 0
+            elif minimum is not None:
                 sizes[i] = max(sizes[i], minimum)
     if any(s is None for s in sizes):
         note(f"warning: couldn't estimate the disk space {what} needs; not checked.")
@@ -389,7 +393,8 @@ def check_space(env, images, choices, minimum_kb=None, freed_kb=0, archive_kb=0)
         return
     available = free + freed_kb - archive_kb
     counted = (f"{_human(free)} free now, plus {_human(freed_kb)} the replaced volumes free"
-               + (f", less {_human(archive_kb)} for their archive" if archive_kb else ""))
+               + (f", less {_human(archive_kb)} for their archive, assumed to be on Docker's "
+                  "disk" if archive_kb else ""))
     if available < needed + needed // 10:
         raise CliError(f"not enough disk space on Docker's volumes: {what} needs about "
                        f"{_human(needed)} (plus 10%), and {_human(max(available, 0))} will be "

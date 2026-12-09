@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -126,26 +127,30 @@ class ToolImagesTest(InitializeTest):
 
 
 class CheckSpaceTest(InitializeTest):
-    """check_space as plain initialize calls it, without --replace's arguments."""
+    """check_space as plain initialize calls it, and with --replace's arguments."""
 
     def setUp(self):
         super().setUp()
         self.choices = self.choose(("db.sql", "file"))
         self.images = {"ALPINE_IMAGE": "alpine:3.21"}
         self.size, self.df = "2048\n", ""
+        # Entries whose size can't be told: their paths.
+        self.unknown = set()
         self.runs = []
 
     def fake_docker(self, argv, **kwargs):
         self.runs.append(argv[1:])
         if "df" in argv:
             return done(self.df)
+        if any(f'"source={p}"' in a for p in self.unknown for a in argv):
+            return done("x\n")
         return done(self.size)
 
-    def check(self):
+    def check(self, **replace_args):
         err = io.StringIO()
         with mock.patch.object(initialize.subprocess, "run", self.fake_docker), \
                 contextlib.redirect_stderr(err):
-            initialize.check_space({}, self.images, self.choices)
+            initialize.check_space({}, self.images, self.choices, **replace_args)
         return err.getvalue()
 
     def test_without_the_new_arguments_it_behaves_as_before(self):
@@ -169,6 +174,30 @@ class CheckSpaceTest(InitializeTest):
         self.size = "x\n"
         self.assertEqual(self.check(), "warning: couldn't estimate the disk space restoring the "
                                        "instance's volumes needs; not checked.\n")
+
+    def test_an_entry_without_an_estimate_needs_its_replaced_volumes_size(self):
+        self.unknown = {self.choices[0].path}
+        self.set_env({"DISK_SPACE_FREE_KB": "3000"})
+        with self.assertRaises(CliError) as raised:
+            self.check(minimum_kb={"db": 4096})
+        self.assertIn("needs about 4.0M", str(raised.exception))
+        self.set_env({"DISK_SPACE_FREE_KB": "5000"})
+        self.assertIn("warning: couldn't estimate the disk space db's entry needs; counting the "
+                      "size of its replaced volumes instead.", self.check(minimum_kb={"db": 4096}))
+
+    def test_an_entry_with_neither_an_estimate_nor_a_minimum_still_checks_the_others(self):
+        # A second service's entry, whose size can't be told, and with no volume replaced.
+        app = next(s for s in self.inst.services if s.name == "app")
+        other = dataclasses.replace(self.choices[0], service=app, path=Path("/f/app.tar"))
+        self.choices.append(other)
+        self.unknown = {other.path}
+        self.set_env({"DISK_SPACE_FREE_KB": "3000"})
+        with self.assertRaises(CliError) as raised:
+            self.check(minimum_kb={"db": 4096})
+        self.assertIn("needs about 4.0M", str(raised.exception))
+        self.set_env({"DISK_SPACE_FREE_KB": "5000"})
+        self.assertIn("warning: couldn't estimate the disk space app's entry needs; not counted.",
+                      self.check(minimum_kb={"db": 4096}))
 
 
 class FromDirectoryTest(InitializeTest):
