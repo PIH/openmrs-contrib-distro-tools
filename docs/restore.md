@@ -286,6 +286,10 @@ the dump's server version doesn't matter to the restore. In order:
 
 4. **For an existing instance, `pihx <name> destroy`**, then create it again with the same name: a
    new instance is the way to an 8.4 database, as `initialize` refuses volumes that already exist.
+   `destroy` refuses on a Puppet host ([Archive and destroy](instances.md#archive-and-destroy)):
+   there, stop the instance, remove only the volumes `initialize` restores into, set the tag and
+   options in its `openmrs-db.env` under a Puppet hold, and skip step 5. The Puppet runbook has
+   the steps.
 5. **Create the instance with the 8.4 image and options.** `create` takes `OPENMRS_DB_*` values from
    its environment into `openmrs-db.env`, so give it the tag and the lines of
    `services/openmrs-db/mysql-8.4.env` ([README](../services/openmrs-db/README.md#mysql-84)), as

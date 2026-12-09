@@ -395,7 +395,8 @@ class Restore:
                 raise CliError(f"{volume} already exists -- initialize only runs against a "
                                "brand-new instance with no existing data. Run "
                                f"'pihx {self.inst.name} destroy' first if you really want to "
-                               "start over.")
+                               "start over (on a Puppet host, where destroy refuses, remove the "
+                               "volumes initialize restores into instead).")
 
     # --- hooks: services/<svc>/restore/prepare and finish, run in pihx's container ---------------
 
