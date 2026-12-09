@@ -205,3 +205,59 @@ initialize_from() { # <dump>
     run db_marker_in_volume "${NAME}_db-data"
     assert_output 1
 }
+
+# --- MySQL 5.6 to 8.4 ------------------------------------------------------------------------------
+
+# One section of a fingerprint (e.g. rows), without its header.
+fingerprint_section() { # <file> <section>
+    awk -v want="[$2]" '/^\[/ { on = ($0 == want); next } on' "$1"
+}
+
+@test "a MySQL 5.6 dump restores into an 8.4 instance: zero date, function, view and trigger" {
+    local src set_file="$REPO_ROOT/services/openmrs-db/mysql-8.4.env"
+    src="$(res src56)"
+    start_source_db "$src"
+    # only openmrs (a logical restore brings no other database); session sql_mode='' lets 5.6 store a zero date; each object has a definer no target has
+    docker exec "$src" mysql -h127.0.0.1 -uroot -popenmrs openmrs -e "
+        DROP DATABASE malawi;
+        SET SESSION sql_mode='';
+        CREATE TABLE openmrs.visit (id INT PRIMARY KEY, started DATETIME NOT NULL) ENGINE=InnoDB;
+        INSERT INTO openmrs.visit VALUES (1, '0000-00-00 00:00:00'), (2, '2026-09-01 10:00:00');
+        CREATE TABLE openmrs.visit_log (id INT) ENGINE=InnoDB;
+        CREATE DEFINER='legacy'@'%' FUNCTION openmrs.answer() RETURNS INT DETERMINISTIC RETURN 42;
+        CREATE DEFINER='legacy'@'%' SQL SECURITY DEFINER VIEW openmrs.visit_ids AS SELECT id FROM openmrs.visit;
+        CREATE DEFINER='legacy'@'%' TRIGGER openmrs.visit_ins AFTER INSERT ON openmrs.visit
+            FOR EACH ROW INSERT INTO openmrs.visit_log VALUES (NEW.id);" 2>/dev/null
+    local before="$BATS_TEST_TMPDIR/before.txt" after="$BATS_TEST_TMPDIR/after.txt"
+    MYSQL_PASSWORD=openmrs "$UTILS/fingerprint.sh" --container="$src" --output="$before"
+    MYSQL_PASSWORD=openmrs "$UTILS/backup-mysqldump.sh" --container="$src" --output=out.sql --strip-definers 2>/dev/null
+    # why the zero date loads under the 8.4 server's strict mode: the dump sets its own session mode
+    run grep -cF "SQL_MODE='NO_AUTO_VALUE_ON_ZERO'" out.sql
+    assert_output 1
+
+    NAME="$(instance)"
+    create_instance "$NAME" --services=openmrs-db
+    cat "$set_file" >> "$(env_file_of "$NAME" openmrs-db)"
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
+    run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
+    assert_success
+    "$BIN/openmrs-docker" "$NAME" summary --output="$after" >/dev/null 2>&1
+
+    run fingerprint_section "$before" rows
+    assert_output "$(fingerprint_section "$after" rows)"
+    assert_output --partial 'openmrs.visit 2'
+    run fingerprint_section "$before" objects
+    assert_output "$(fingerprint_section "$after" objects)"
+    assert_output --partial 'openmrs function answer'
+    assert_output --partial 'openmrs trigger visit_ins'
+    assert_output --partial 'openmrs view visit_ids'
+
+    "$BIN/openmrs-docker" "$NAME" start >/dev/null 2>&1
+    wait_for_mysql "$NAME-openmrs-db" root openmrs
+    run mysql_exec "$NAME-openmrs-db" openmrs 'SELECT @@version LIKE "8.4%", openmrs.answer()'
+    assert_output $'1\t42'
+    run mysql_exec "$NAME-openmrs-db" openmrs 'SELECT CAST(started AS CHAR) FROM openmrs.visit WHERE id = 1'
+    assert_output '0000-00-00 00:00:00'
+    run mysql_exec "$NAME-openmrs-db" openmrs 'INSERT INTO openmrs.visit VALUES (3, "2026-09-02 10:00:00"); SELECT id FROM openmrs.visit_log WHERE id = 3; SELECT id FROM openmrs.visit_ids WHERE id = 3'
+    assert_output $'3\n3'
+}

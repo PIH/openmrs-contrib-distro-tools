@@ -242,6 +242,29 @@ with the source instance's own `pihx <name> summary`.
 `summary` leaves out what the distribution supplies (modules, owa, configuration, frontend) from
 the `[data-dir]` section by default; `--include-distribution-artifacts` keeps it.
 
+## From MySQL 5.6 to 8.4
+
+A logical dump moves a database from a 5.6 server to a new 8.4 instance: no conversion step, and
+the dump's server version doesn't matter to the restore. Dump the source with `--strip-definers`
+(its functions, views and triggers have definers no new instance has), then give the new instance
+the 8.4 image and options (`OPENMRS_DB_IMAGE_TAG=8.4` plus the lines of
+`services/openmrs-db/mysql-8.4.env`, [README](../services/openmrs-db/README.md)) before `initialize`:
+
+```bash
+MYSQL_PASSWORD=<root password> openmrs-utils backup-mysqldump --container=<source db container> \
+    --strip-definers --output=run/openmrs-db.sql.gz
+pihx <name> create ...
+# append services/openmrs-db/mysql-8.4.env to the instance's openmrs-db.env, and set OPENMRS_DB_IMAGE_TAG=8.4 there
+pihx <name> initialize --from run
+```
+
+`test/integration/dump.bats` restores such a dump and checks that the row counts, functions, views
+and triggers match the source and that a trigger fires. It also covers a `DATETIME` holding
+`0000-00-00 00:00:00`, which 5.6 allowed and the 8.4 options (`NO_ZERO_DATE`, strict mode) don't:
+the row loads, with no error or warning, because `mysqldump` writes `SQL_MODE='NO_AUTO_VALUE_ON_ZERO'`
+at the top of the dump and the import runs under that, not the server's mode. The row is there
+afterwards as it was. New writes of a zero date are refused by the 8.4 server's mode, as intended.
+
 ## Disk space
 
 Before creating any volume, `initialize` estimates what the restore will write and stops if Docker's
