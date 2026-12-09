@@ -51,8 +51,12 @@ These protect real data. Change one only when the task is explicitly about it.
 - `destroy` lists what it will delete, needs the instance's name typed, archives everything first,
   then needs `delete` typed. `--no-archive` skips only the archive (for throwaway instances); both
   questions stay. There is no `--force` ([Archive and destroy](docs/instances.md#archive-and-destroy)).
-- `initialize` refuses volumes that already exist, and on failure removes only what it made
-  ([Restore](docs/services.md#restore)).
+- `initialize` refuses volumes that already exist, unless given `--replace`. `--replace` is the one
+  command that removes data volumes on a production (for example Puppet-managed) instance. It
+  replaces only the volumes of the services in its source, never the backups volume. It lists them,
+  asks for the instance's name, archives them (unless `--no-archive`), and asks for `replace` before
+  removing them. Until the restore succeeds, a marker keeps the instance from starting. On failure it
+  removes only what it made ([Restore](docs/services.md#restore)).
 - One command at a time per instance, under its lock ([One command at a time](docs/instances.md#one-command-at-a-time)).
 - `pihx <instance> compose` passes only an allow-list of subcommands (`config`, `ps`, `logs`, `exec`, ...);
   `up`, `down`, `run` and the rest go through pihx's own commands

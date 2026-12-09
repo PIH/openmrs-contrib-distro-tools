@@ -7,14 +7,15 @@ data onto an instance.
 ```bash
 pihx <name> initialize --from <dir>
 pihx <name> initialize --from-image <image> [--pull]
+pihx <name> initialize --from <dir> --replace [--archive-to=<dir> | --no-archive]
 ```
 
 To restore one instance's backup into another environment (production into test, test into
 development), follow [Copying an instance to another environment](copying-an-instance.md): it covers
 what the copy brings from its source and what to do about it before the first start.
 
-It runs only on an instance that has never been started, and refuses if any volume a service's
-restore would write exists, so it can't overwrite data.
+It refuses if any volume a service's restore would write exists, so it can't overwrite data, unless
+given `--replace` ([below](#replacing-an-existing-instances-volumes)).
 
 ## The directory
 
@@ -71,7 +72,7 @@ down, and removes the staging volumes the overlays declare. A restored service m
 checks a Percona backup's MySQL version and picks its XtraBackup; `openmrs`'s finds
 the owner for `openmrs-data`), and `restore/finish`, run once the restore has worked. It creates the
 instance's volumes that don't exist yet (labelled `pihx.instance=<name>`, as `start` would). If
-anything fails, it removes the containers and every volume it made in that run, and only those, and undoes what a `finish` wrote to the instance's env files. A database that doesn't become healthy (e.g. a dump it can't import) leaves its whole log in `<instance dir>/initialize-<service>.log`, readable by its owner only: not printed, since a database's errors can quote rows. Archives are extracted by
+anything fails, it removes the containers and every volume it made in that run, and only those, and undoes what a `finish` wrote to the instance's env files. A database that doesn't become healthy (e.g. a dump it can't import) fails `initialize` (the dump overlays set `restart: "no"`, so it stops rather than restarting on a half-imported data directory) and leaves its whole log in `<instance dir>/initialize-<service>.log`, readable by its owner only: not printed, since a database's errors can quote rows. Archives are extracted by
 `utils/lib/in-container/extract.sh`, into a volume, never onto the host.
 
 `openmrs-docker <name> initialize` is the same command (it also says when an image given to
@@ -260,10 +261,36 @@ with the source instance's own `pihx <name> summary`.
 `summary` leaves out what the distribution supplies (modules, owa, configuration, frontend) from
 the `[data-dir]` section by default; `--include-distribution-artifacts` keeps it.
 
+## Replacing an existing instance's volumes
+
+```bash
+pihx <name> initialize --from <dir> --replace [--archive-to=<dir> | --no-archive]
+pihx <name> initialize --from-image <image> [--pull] --replace [--archive-to=<dir> | --no-archive]
+```
+
+Plain `initialize` refuses volumes that exist. `--replace` is for an instance that has them (e.g. a
+production one) and has to be filled again from a source: it replaces the volumes of the services
+that have an entry in the directory, and only those, never the backups volume. A source holding
+only `openmrs-db.sql.gz` replaces `db-data` and leaves `openmrs-data` as it is.
+
+It lists what it replaces and keeps, asks you to type the instance's name, stops the instance,
+archives the replaced volumes (by default to `$PIHX_HOME/<name>.replaced-<UTC time>/`, or a new or
+empty `--archive-to` directory outside `--from`; `--no-archive` skips it, for when you have a backup
+of your own), and asks you to type `replace` before it removes them and restores. Everything it
+checks, how it decides what it replaces, and the `.initialize-incomplete` marker that keeps the
+instance from starting until the restore has worked are in [Restore](services.md#restore). Run it in
+`tmux` or `screen`: a restore of a large database takes long.
+
 ## From MySQL 5.6 to 8.4
 
-A logical dump moves a database from a 5.6 server to a new 8.4 instance: no conversion step, and
-the dump's server version doesn't matter to the restore. In order:
+A logical dump moves a database from a 5.6 server to an 8.4 one: no conversion step, and the dump's
+server version doesn't matter to the restore. `initialize --replace` puts it into an instance that
+already exists, replacing its `db-data` and leaving `openmrs-data` and every other volume alone
+([Replacing an existing instance's volumes](#replacing-an-existing-instances-volumes)).
+
+An instance managed by Puppet follows the
+[Puppet runbook](https://github.com/PIH/mirebalais-puppet/blob/master/docs/docker-migration/runbooks/restore-legacy-into-openmrs-docker.md).
+Otherwise, in order:
 
 1. **Run `check-mysql-upgrade`, and fix what it reports in the source database.** Run it against a copy
    first if you'd rather not load the source; the fixes still go into the source before the dump.
@@ -274,38 +301,36 @@ the dump's server version doesn't matter to the restore. In order:
    check you care about reports 0.
 2. **Stop OpenMRS** on the source, so nothing changes during the move, and fingerprint the source
    ([Checking a restore](#checking-a-restore)).
-3. **Dump the database** with `--strip-definers` (its functions, views and triggers have definers no
-   new instance has). Add `--host=<host>` for a server that isn't in a container; the dump then
-   uses the 8.4 client. Back up the OpenMRS data directory beside it:
+3. **Back up the instance** (`pihx <name> backup`, where it has the backups service), **and dump the
+   source database** into a directory that holds only the dump,
+   with `--strip-definers` (its functions, views and triggers have definers no new instance has).
+   Add `--host=<host>` for a server that isn't in a container; the dump then uses the 8.4 client:
 
    ```bash
+   mkdir run
    MYSQL_PASSWORD=<root password> openmrs-utils backup-mysqldump --container=<source db container> \
        --strip-definers --output=run/openmrs-db.sql.gz
-   openmrs-utils backup-openmrs-data-directory --volume=<data directory> --output=run/openmrs.tar.gz
    ```
 
-4. **For an existing instance, `pihx <name> destroy`**, then create it again with the same name: a
-   new instance is the way to an 8.4 database, as `initialize` refuses volumes that already exist.
-   `destroy` refuses on a Puppet host ([Archive and destroy](instances.md#archive-and-destroy)):
-   there, stop the instance, remove only the volumes `initialize` restores into, set the tag and
-   options in its `openmrs-db.env` under a Puppet hold, and skip step 5. The Puppet runbook has
-   the steps.
-5. **Create the instance with the 8.4 image and options.** `create` takes `OPENMRS_DB_*` values from
-   its environment into `openmrs-db.env`, so give it the tag and the lines of
-   `services/openmrs-db/mysql-8.4.env` ([README](../services/openmrs-db/README.md#mysql-84)), as
-   the [smoke-test workflow](ci-workflows.md#smoke-tests) does:
-
-   ```bash
-   (set -a; . <checkout>/services/openmrs-db/mysql-8.4.env; OPENMRS_DB_IMAGE_TAG=8.4
-    pihx <name> create ...)
-   ```
-
-6. **`pihx <name> initialize --from run`.** The source's runtime properties are set aside and
-   rewritten from the instance's environment ([openmrs-data after a restore](#openmrs-data-after-a-restore)).
-7. **Compare**, before the first start: `pihx <name> summary --output=after.txt`, then `diff` it
+   A directory with only `openmrs-db.sql.gz` leaves `openmrs-data` as it is. Put the fingerprint and
+   any other file beside the directory, not in it. To restore the OpenMRS data directory too, back it
+   up with `openmrs-utils backup-openmrs-data-directory --output=run/openmrs.tar.gz`, but then
+   `--replace` replaces `openmrs-data` as well.
+4. **Keep a copy of the instance's `openmrs-db.env`** (e.g. `openmrs-db.env.5.6`), then set the 8.4
+   tag and the lines of `services/openmrs-db/mysql-8.4.env` in it
+   ([README](../services/openmrs-db/README.md#mysql-84)). If the move is abandoned, the copy is what
+   goes back with the 5.6 volume.
+5. **`pihx <name> initialize --from run --replace`**, in `tmux` or `screen`. It lists the volumes it
+   replaces, asks for the instance's name, stops the instance, archives them, and asks for `replace`
+   before removing them. Add `--no-archive` when step 3's backup is enough: nothing of the old
+   `db-data` is then kept. The source's runtime properties are set aside and rewritten from the
+   instance's environment ([openmrs-data after a restore](#openmrs-data-after-a-restore)). If it
+   fails, the instance won't start until the job is finished or the marker is removed
+   ([Replacing an existing instance's volumes](#replacing-an-existing-instances-volumes)).
+6. **Compare**, before the first start: `pihx <name> summary --output=after.txt`, then `diff` it
    with the source's fingerprint. `[server]` and `[accounts]` will differ (version, character set,
    `sql_mode`); `[rows]` and `[objects]` must match.
-8. **`pihx <name> start`.**
+7. **`pihx <name> start`.**
 
 `test/integration/dump.bats` restores such a dump and checks that the row counts, functions, views
 and triggers match the source and that a trigger fires. It also covers a `DATETIME` holding

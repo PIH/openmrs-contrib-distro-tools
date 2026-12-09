@@ -47,8 +47,8 @@ would remove them.
 An instance's data is in Docker volumes named `<name>_<volume>` (e.g. `lesotho_db-data`), declared
 in the services' compose files as external: Compose never creates or removes them. `pihx` creates
 the missing ones, labelled `pihx.instance=<name>`, before anything starts containers (`start`,
-`update`, `run-service`, `initialize`, a service command's own start), and only `destroy` removes
-them, after archiving them. So a `docker compose ... down -v` typed by hand leaves the data where
+`update`, `run-service`, `initialize`, a service command's own start), and only `destroy` and
+`initialize --replace` remove them, after archiving them (unless `--no-archive`). So a `docker compose ... down -v` typed by hand leaves the data where
 it is, and a bare `docker compose ... up` on an instance whose volumes don't exist fails
 (`external volume "<name>_<volume>" not found`) instead of starting on new, empty ones. Volumes
 Compose made before (an existing instance, or one converted in place) have the same names and keep
@@ -94,6 +94,13 @@ space check, and nothing else: it still lists what it will delete, asks for the 
 the instance, and asks for `delete`, and its prompts say that no archive is made and nothing is kept.
 It still refuses where `PIHX_HOME` isn't writable, and keeps the backups volume unless
 `--include-backups` (which then deletes it, unarchived). It isn't a `--force`: `destroy` always asks.
+
+`initialize --replace` is the other command that removes data volumes, and the one for a production
+instance, where `destroy` refuses. `initialize` refuses volumes that already exist, unless given
+`--replace`. `--replace` replaces only the volumes of the services in its source, never the backups
+volume. It lists them, asks for the instance's name, archives them (unless `--no-archive`), and asks
+for `replace` before removing them. Until the restore succeeds, a marker keeps the instance from
+starting. On failure it removes only what it made ([Restore](services.md#restore)).
 
 ## Starting, stopping and logs
 
