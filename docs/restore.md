@@ -263,18 +263,44 @@ the `[data-dir]` section by default; `--include-distribution-artifacts` keeps it
 ## From MySQL 5.6 to 8.4
 
 A logical dump moves a database from a 5.6 server to a new 8.4 instance: no conversion step, and
-the dump's server version doesn't matter to the restore. Dump the source with `--strip-definers`
-(its functions, views and triggers have definers no new instance has), then give the new instance
-the 8.4 image and options (`OPENMRS_DB_IMAGE_TAG=8.4` plus the lines of
-`services/openmrs-db/mysql-8.4.env`, [README](../services/openmrs-db/README.md)) before `initialize`:
+the dump's server version doesn't matter to the restore. In order:
 
-```bash
-MYSQL_PASSWORD=<root password> openmrs-utils backup-mysqldump --container=<source db container> \
-    --strip-definers --output=run/openmrs-db.sql.gz
-pihx <name> create ...
-# append services/openmrs-db/mysql-8.4.env to the instance's openmrs-db.env, and set OPENMRS_DB_IMAGE_TAG=8.4 there
-pihx <name> initialize --from run
-```
+1. **Run the preflight on a copy of the source database, and fix what it reports.**
+   `MYSQL_PASSWORD=<root password> openmrs-utils mysql-upgrade-preflight --container=<db container>`
+   ([Utilities](utilities.md#the-utilities)). Fix the zero dates (`zero_dates`) before the move, in
+   the source: after it, OpenMRS fails to save such a row. Fix the zero column defaults
+   (`zero_defaults`) too: every later `ALTER TABLE` of such a table fails on 8.4. Repeat until the
+   check you care about reports 0.
+2. **Stop OpenMRS** on the source, so nothing changes during the move, and fingerprint the source
+   ([Checking a restore](#checking-a-restore)).
+3. **Dump the database** with `--strip-definers` (its functions, views and triggers have definers no
+   new instance has). Add `--host=<host>` for a server that isn't in a container; the dump then
+   uses the 8.4 client. Back up the OpenMRS data directory beside it:
+
+   ```bash
+   MYSQL_PASSWORD=<root password> openmrs-utils backup-mysqldump --container=<source db container> \
+       --strip-definers --output=run/openmrs-db.sql.gz
+   openmrs-utils backup-openmrs-data-directory --volume=<data directory> --output=run/openmrs.tar.gz
+   ```
+
+4. **For an existing instance, `pihx <name> destroy`**, then create it again with the same name: a
+   new instance is the way to an 8.4 database, as `initialize` refuses volumes that already exist.
+5. **Create the instance with the 8.4 image and options.** `create` takes `OPENMRS_DB_*` values from
+   its environment into `openmrs-db.env`, so give it the tag and the lines of
+   `services/openmrs-db/mysql-8.4.env` ([README](../services/openmrs-db/README.md#mysql-84)), as
+   the [smoke-test workflow](ci-workflows.md#smoke-tests) does:
+
+   ```bash
+   (set -a; . <checkout>/services/openmrs-db/mysql-8.4.env; OPENMRS_DB_IMAGE_TAG=8.4
+    pihx <name> create ...)
+   ```
+
+6. **`pihx <name> initialize --from run`.** The source's runtime properties are set aside and
+   rewritten from the instance's environment ([openmrs-data after a restore](#openmrs-data-after-a-restore)).
+7. **Compare**, before the first start: `pihx <name> summary --output=after.txt`, then `diff` it
+   with the source's fingerprint. `[server]` and `[accounts]` will differ (version, character set,
+   `sql_mode`); `[rows]` and `[objects]` must match.
+8. **`pihx <name> start`.**
 
 `test/integration/dump.bats` restores such a dump and checks that the row counts, functions, views
 and triggers match the source and that a trigger fires. It also covers a `DATETIME` holding
@@ -287,8 +313,7 @@ Strict mode applies to what happens next, and the same test records it. On the l
 another column works, and so does `SET date = date` (nothing changes). An update that writes the zero
 date as part of a changed row, and an insert of a new zero date, fail with error 1292 (`Incorrect
 datetime value`). So an application that rewrites every column of such a row (Hibernate does) will
-fail on it. Count these rows with `openmrs-utils mysql-upgrade-preflight` and fix them (set a real date
-or NULL) before or after the move.
+fail on it, which is why step 1 fixes them (set a real date or NULL) before the move.
 
 ## Disk space
 
