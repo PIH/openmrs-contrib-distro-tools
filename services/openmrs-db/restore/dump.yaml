@@ -5,6 +5,12 @@ services:
   openmrs-db:
     # A failed import should stop, not restart into a half-initialized data directory.
     restart: "no"
+    # The import isn't written to binary logs (on by default from MySQL 8): no replica or
+    # point-in-time recovery could use them, and they would double the disk the import needs and
+    # slow it. A bare --skip-log-bin, only while initialize runs: the next start logs again. It
+    # comes after any --log-bin the instance sets (the flags are in name order), so it wins.
+    environment:
+      OPENMRS_DB_OPT_skip_log_bin: ""
     volumes:
       # Long syntax: a missing source fails, instead of Docker creating an empty directory.
       - type: bind

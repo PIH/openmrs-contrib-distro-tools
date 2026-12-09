@@ -42,6 +42,9 @@ services:
     depends_on:
       restore-mysql-dump-archive:
         condition: service_completed_successfully
+    # Imported without binary logs, as in dump.yaml.
+    environment:
+      OPENMRS_DB_OPT_skip_log_bin: ""
     volumes:
       - db-init:/docker-entrypoint-initdb.d
 

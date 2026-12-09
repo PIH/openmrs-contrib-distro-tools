@@ -347,6 +347,12 @@ Otherwise, in order:
    `sql_mode`); `[rows]` and `[objects]` must match.
 7. **`pihx <name> start`.**
 
+The import in step 5 writes no binary logs, though 8.4 has them on by default: the restore runs the
+server with `--skip-log-bin` (also when the instance sets `--log-bin`), since no replica or
+point-in-time recovery could use a log of the import, and it would about double the disk the import
+needs and slow it. Binary logging resumes at step 7's start, so point-in-time recovery runs from the
+first backup taken after the move.
+
 `test/integration/dump.bats` restores such a dump and checks that the row counts, functions, views
 and triggers match the source and that a trigger fires. It also covers a `DATETIME` holding
 `0000-00-00 00:00:00`, which 5.6 allowed and the 8.4 options (`NO_ZERO_DATE`, strict mode) don't:

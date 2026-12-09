@@ -259,6 +259,28 @@ initialize_from() { # <dump>
     assert_output $'3\n3'
 }
 
+# 8.4 has binary logging on by default: the import itself isn't logged, the next start logs again.
+# The instance's own --log-bin (as for PETL's binlog reader) doesn't turn it on for the import.
+@test "on 8.4, initialize imports a dump without binlogs; the next start has binary logging on" {
+    NAME="$(instance)"
+    create_instance "$NAME" --services=openmrs-db
+    cat "$REPO_ROOT/services/openmrs-db/mysql-8.4.env" >> "$(env_file_of "$NAME" openmrs-db)"
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_OPT_log_bin mysql-bin
+    write_tiny_dump out.sql
+    run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
+    assert_success
+    run tree_of_volume "${NAME}_db-data"
+    refute_output --regexp 'bin\.[0-9]'
+
+    "$BIN/openmrs-docker" "$NAME" start >/dev/null 2>&1
+    wait_for_mysql "$NAME-openmrs-db" root openmrs
+    run mysql_exec "$NAME-openmrs-db" openmrs 'SELECT @@log_bin'
+    assert_output 1
+    run tree_of_volume "${NAME}_db-data"
+    assert_output --partial './mysql-bin.000001'
+}
+
 # What the 8.4 server's strict mode does to the zero-date row once it is loaded.
 @test "on 8.4, a restored zero date can't be written back or newly inserted, but other columns update" {
     local src set_file="$REPO_ROOT/services/openmrs-db/mysql-8.4.env"
