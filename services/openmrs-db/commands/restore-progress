@@ -2,19 +2,24 @@
 # Shows how far `initialize` has got restoring openmrs-db, every 30 seconds until Ctrl-C.
 # pihx: no-lock
 #
-# Usage: pihx <instance> openmrs-db restore-progress [<seconds between lines>]
+# Usage: pihx <instance> openmrs-db restore-progress [<seconds between lines> [<seconds of rate>]]
 #
 # Run it in a second terminal while `pihx <instance> initialize` restores openmrs-db. It reads file
 # offsets and sizes in the restore's containers, never the data:
 #   a dump (.sql, .sql.gz, or one extracted from .sql.7z/.zip): how much of the file MySQL has read,
-#     as pv would (for a .sql.gz, of the compressed file), and about how long is left
+#     as pv would (for a .sql.gz, of the compressed file), and about how long is left at the rate of
+#     the last <seconds of rate> (default 300): an import slows as its tables grow, so the rate since
+#     the start would say too little
 #   a Percona backup: how much has been extracted, then how much of it is copied into db-data
 set -eu
 
 interval=${1:-30}
-case "$interval" in
-    ''|*[!0-9]*|0) echo "usage: pihx $PIHX_INSTANCE openmrs-db restore-progress [<seconds>]" >&2; exit 2 ;;
-esac
+window=${2:-300}
+for n in "$interval" "$window"; do
+    case "$n" in
+        ''|*[!0-9]*|0) echo "usage: pihx $PIHX_INSTANCE openmrs-db restore-progress [<seconds> [<seconds of rate>]]" >&2; exit 2 ;;
+    esac
+done
 
 # The size in bytes of each path given, in container $1 if it's running.
 sizes() {
@@ -42,17 +47,19 @@ dump_read() {
 # Said before anything is measured, so a slow first measurement doesn't look like nothing happening.
 echo "Watching $SERVICE_NAME's openmrs-db restore every ${interval}s (Ctrl-C to stop)."
 start=$(date +%s)
-first_pos=""   # the first offset seen, and when: the time left is estimated from the rate since
+recent=""   # "<time> <offset>" readings of the last <window> seconds: the time left is from their rate
 while true; do
     now=$(date +%s)
     stamp="+$(( (now - start) / 60 ))m"
     read_pos=$(dump_read)
     if [ -n "$read_pos" ]; then
         set -- $read_pos
-        [ -n "$first_pos" ] || { first_pos=$1; first_time=$now; }
+        recent=$(printf '%s\n%s %s\n' "$recent" "$now" "$1" | awk -v since=$((now - window)) 'NF == 2 && $1 >= since')
+        oldest_time=${recent%% *}
+        oldest_pos=$(echo "$recent" | head -1 | cut -d" " -f2)
         left=""
-        if [ "$1" -gt "$first_pos" ]; then
-            left=", about $(( ($2 - $1) * (now - first_time) / ($1 - first_pos) / 60 ))m left"
+        if [ "$1" -gt "$oldest_pos" ]; then
+            left=", about $(( ($2 - $1) * (now - oldest_time) / ($1 - oldest_pos) / 60 ))m left"
         fi
         echo "$stamp dump import: $(human "$1") of $(human "$2") read ($(( $1 * 100 / $2 ))%)$left"
     else
