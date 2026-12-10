@@ -24,6 +24,14 @@ jobs:
 
 No secrets required.
 
+PIH repos publish to the OpenMRS JFrog (`modules-pih` / `modules-pih-snapshots`) with
+`release-to-openmrs-jfrog.yml` and `build-and-deploy-to-openmrs-jfrog.yml`, below. The Sonatype
+Central workflows, `release-to-sonatype.yml` and `build-and-deploy-to-sonatype.yml`, are kept as a
+fallback, for example if JFrog is unavailable for a while. No repo calls them today
+([TASKS-676](https://pihemr.atlassian.net/browse/TASKS-676)). Moving a repo back to Sonatype means
+switching its caller workflows and also its root `pom.xml`: `distributionManagement`,
+`central-publishing-maven-plugin` and the GPG `release` profile, as described next.
+
 `.github/workflows/release-to-sonatype.yml` is a [reusable
 workflow](https://docs.github.com/en/actions/using-workflows/reusing-workflows) that runs `mvn
 release:prepare release:perform -Prelease` against the calling repo's root `pom.xml`. Requires the
@@ -181,10 +189,9 @@ workflow](https://docs.github.com/en/actions/using-workflows/reusing-workflows) 
 deploy` against the calling repo's root `pom.xml` on every push, deploying SNAPSHOT builds to the
 OpenMRS JFrog `modules-pih-snapshots` repo, then builds and pushes a Docker image of the result.
 This is the JFrog counterpart to `build-and-deploy-to-sonatype.yml` (which deploys SNAPSHOTs to
-Sonatype Central) — new callers should prefer this one, since mixing Sonatype for snapshots with
-JFrog for releases (or vice versa) just to shuffle credentials between the two is not worth the
-complexity; `build-and-deploy-to-sonatype.yml` remains only for repos that haven't migrated their
-release workflow off `release-to-sonatype.yml` yet. Requires the same `distributionManagement`
+Sonatype Central) and the one every PIH repo uses. Keep a repo's snapshot and release workflows on
+the same repository: mixing Sonatype for snapshots with JFrog for releases (or vice versa) just to
+shuffle credentials between the two is not worth the complexity. Requires the same `distributionManagement`
 server id (`openmrs-repo-modules-pih`) as `release-to-openmrs-jfrog.yml` above.
 
 A distro repo consumes it with a thin caller:
