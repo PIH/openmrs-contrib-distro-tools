@@ -24,20 +24,123 @@ jobs:
 
 No secrets required.
 
-`.github/workflows/release-to-openmrs-jfrog.yml` is a [reusable
-workflow](https://docs.github.com/en/actions/using-workflows/reusing-workflows) that runs `mvn
-release:prepare release:perform` (no signing profile) against the calling repo's root `pom.xml`,
-deploying to the OpenMRS JFrog `modules-pih`/`modules-pih-snapshots` repos. There's no GPG signing
-step and no requirement that dependencies be non-SNAPSHOT: JFrog doesn't enforce Maven Central's
-"no SNAPSHOT dependencies in a release" rule. Requires the calling repo's root `pom.xml` to satisfy:
+PIH repos publish to the OpenMRS JFrog (`modules-pih` / `modules-pih-snapshots`) with
+`release-to-openmrs-jfrog.yml` and `build-and-deploy-to-openmrs-jfrog.yml`, below. The Sonatype
+Central workflows, `release-to-sonatype.yml` and `build-and-deploy-to-sonatype.yml`, are kept as a
+fallback, for example if JFrog is unavailable for a while. No repo calls them today
+([TASKS-676](https://pihemr.atlassian.net/browse/TASKS-676)). Moving a repo back to Sonatype means
+switching its caller workflows and also its root `pom.xml`: `distributionManagement`,
+`central-publishing-maven-plugin` and the GPG `release` profile, as described next.
 
-- **`maven-release-plugin` configured with
-  `<allowTimestampedSnapshots>true</allowTimestampedSnapshots>`.** Without this, `release:prepare`'s
-  own snapshot-dependency check fails the build on any SNAPSHOT dependency.
+`.github/workflows/release-to-sonatype.yml` is a [reusable
+workflow](https://docs.github.com/en/actions/using-workflows/reusing-workflows) that runs `mvn
+release:prepare release:perform -Prelease` against the calling repo's root `pom.xml`. Requires the
+calling repo to define a `release` Maven profile that GPG-signs artifacts, plus a few other things
+the workflow silently depends on (see `pihemr`'s root `pom.xml` for a reference that
+satisfies all of these):
+
+- **`maven-gpg-plugin` >= 3.2.0, configured with `<signer>bc</signer>`.** The workflow passes the
+  signing key via the `MAVEN_GPG_KEY` env var, which only the Bouncy Castle signer reads — the
+  plugin's default signer expects a populated GPG keyring instead, and versions before 3.2.0 don't
+  support `MAVEN_GPG_KEY` at all.
 - **`<scm>` must use an HTTPS connection URL** (e.g. `scm:git:https://github.com/ORG/REPO.git`), not
   SSH. `release:perform` re-clones the repo via this URL, and only HTTPS picks up the credential
   `actions/checkout` persists into `.git/config` — an SSH `scm:git:git@github.com:...` URL has no
   credential configured and the clone fails.
+- **Publishing must use server id `sonatype-central`**, matching the `server-id:
+  sonatype-central` configured in the workflow's `setup-java` step: the
+  `central-publishing-maven-plugin`'s `<publishingServerId>`, plus a `distributionManagement`
+  `<snapshotRepository>` with that id and url `https://central.sonatype.com/repository/maven-snapshots/`.
+  The id can't be `central`: Maven 3.10+ ties that id to Maven Central and won't send its
+  credentials to central.sonatype.com.
+
+Optionally builds and pushes a Docker image of the released version too, the same way
+`build-and-deploy-to-sonatype.yml` does for snapshots (below) — pass `image_name` to enable this;
+omit it for module repos with no distro to build (e.g. `openmrs-module-pihcore`,
+`openmrs-module-pihapps`). Since `release:perform` builds the release under `target/checkout` rather
+than the working copy's own `target/`, the Docker context is
+`target/checkout/distro/target/distro/web`, and the version tag is read from
+`target/checkout/pom.xml` rather than the (by-then-bumped-to-the-next-SNAPSHOT) working copy.
+
+`release:prepare` bumps the working copy to the next SNAPSHOT and pushes that commit, but never
+deploys it — and that push doesn't trigger `build-and-deploy-to-sonatype.yml`'s `on: push` either,
+since it's pushed with the default `GITHUB_TOKEN` (GitHub's own loop-prevention means
+GITHUB_TOKEN-authored pushes never trigger other workflow runs). So this workflow deploys the next
+snapshot itself as a final step (Maven and, if `image_name` is set, Docker), rather than depending
+on that push to trigger anything.
+
+A distro repo consumes it with a thin caller:
+
+```yaml
+name: Release new version
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: PIH/openmrs-contrib-distro-tools/.github/workflows/release-to-sonatype.yml@main
+    with:
+      image_name: partnersinhealth/pihemr
+    secrets: inherit
+```
+
+`permissions: contents: write` is required because `release:prepare` pushes commits and a tag to the
+default branch. In a reusable-workflow call, the effective token permissions are governed by the
+caller — a called workflow's own `permissions:` block can only narrow, never widen — so this must be
+declared here.
+
+Requires `SONATYPE_USERNAME`, `SONATYPE_PASSWORD`, `SONATYPE_GPG_PASSPHRASE`, and
+`SONATYPE_GPG_PRIVATE_KEY` secrets available to the caller (passed via `secrets: inherit`); also
+`DOCKERHUB_PASSWORD` if `image_name` is set.
+
+The workflow runs on Maven 3.9.16, installed by the `.github/actions/setup-maven` composite action,
+rather than the runner image's Maven (setup-java installs only the JDK). Under Maven 3.10,
+`central-publishing-maven-plugin` 0.11.0 leaves local-repository files (`maven-metadata-local.xml`,
+`_remote.repositories`) in the release bundle, and the Central Portal rejects it ("Bundle has
+content that does NOT have a .pom file"). Drop the step once a plugin release fixes this. Snapshot
+deploys aren't affected, so `build-and-deploy-to-sonatype.yml` uses the runner's Maven.
+
+If `release:prepare` pushed its tag but `release:perform` then failed, pass that tag as
+`publish_existing_tag` to publish it without preparing a new release. The workflow then runs only
+`release:perform`, from the tag, followed by the usual next-snapshot deploy. It is not a way to
+choose the next release's version: the workflow fails straight away if the tag doesn't already
+exist. A caller exposes it as a `workflow_dispatch` input:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      publish_existing_tag:
+        description: Leave empty for a normal release. Only to publish a tag that a failed release already pushed but never published (release:prepare pushed the tag, release:perform failed) - runs release:perform alone, from that tag.
+        required: false
+        default: ''
+
+jobs:
+  release:
+    uses: PIH/openmrs-contrib-distro-tools/.github/workflows/release-to-sonatype.yml@main
+    with:
+      publish_existing_tag: ${{ inputs.publish_existing_tag }}
+    secrets: inherit
+```
+
+`.github/workflows/release-to-openmrs-jfrog.yml` is a [reusable
+workflow](https://docs.github.com/en/actions/using-workflows/reusing-workflows) that runs `mvn
+release:prepare release:perform` (no signing profile) against the calling repo's root `pom.xml`,
+deploying to the OpenMRS JFrog `modules-pih`/`modules-pih-snapshots` repos instead of Sonatype
+Central. Unlike `release-to-sonatype.yml`, there's no GPG signing step and no requirement that
+dependencies be non-SNAPSHOT — JFrog doesn't enforce Central's "no SNAPSHOT dependencies in a
+release" rule. Requires the calling repo's root `pom.xml` to satisfy:
+
+- **`maven-release-plugin` configured with
+  `<allowTimestampedSnapshots>true</allowTimestampedSnapshots>`.** Without this, `release:prepare`'s
+  own snapshot-dependency check fails the build on any SNAPSHOT dependency (the usual reason to use
+  this workflow over `release-to-sonatype.yml` in the first place).
+- **`<scm>` must use an HTTPS connection URL** (e.g. `scm:git:https://github.com/ORG/REPO.git`), not
+  SSH, for the same re-clone-during-`release:perform` reason as `release-to-sonatype.yml` above.
 - **`distributionManagement`/publishing must use server id `openmrs-repo-modules-pih`**, matching
   the `server-id: openmrs-repo-modules-pih` configured in the workflow's `setup-java` step (see
   `openmrs-module-pihcore`'s root `pom.xml` for a reference).
@@ -76,10 +179,7 @@ jobs:
     secrets: inherit
 ```
 
-`permissions: contents: write` is required because `release:prepare` pushes commits and a tag to the
-default branch. In a reusable-workflow call, the effective token permissions are governed by the
-caller — a called workflow's own `permissions:` block can only narrow, never widen — so this must be
-declared here.
+`permissions: contents: write` is required for the same reason as `release-to-sonatype.yml` above.
 
 Requires `OPENMRS_MAVEN_USERNAME`, `OPENMRS_MAVEN_PASSWORD`, and `GHA_WRITE_TOKEN` secrets available
 to the caller (passed via `secrets: inherit`); also `DOCKERHUB_PASSWORD` if `image_name` is set.
@@ -88,8 +188,11 @@ to the caller (passed via `secrets: inherit`); also `DOCKERHUB_PASSWORD` if `ima
 workflow](https://docs.github.com/en/actions/using-workflows/reusing-workflows) that runs `mvn
 deploy` against the calling repo's root `pom.xml` on every push, deploying SNAPSHOT builds to the
 OpenMRS JFrog `modules-pih-snapshots` repo, then builds and pushes a Docker image of the result.
-Requires the same `distributionManagement` server id (`openmrs-repo-modules-pih`) as
-`release-to-openmrs-jfrog.yml` above.
+This is the JFrog counterpart to `build-and-deploy-to-sonatype.yml` (which deploys SNAPSHOTs to
+Sonatype Central) and the one every PIH repo uses. Keep a repo's snapshot and release workflows on
+the same repository: mixing Sonatype for snapshots with JFrog for releases (or vice versa) just to
+shuffle credentials between the two is not worth the complexity. Requires the same `distributionManagement`
+server id (`openmrs-repo-modules-pih`) as `release-to-openmrs-jfrog.yml` above.
 
 A distro repo consumes it with a thin caller:
 
@@ -113,18 +216,18 @@ jobs:
 Requires `OPENMRS_MAVEN_USERNAME`, `OPENMRS_MAVEN_PASSWORD`, and `DOCKERHUB_PASSWORD` secrets
 available to the caller (passed via `secrets: inherit`).
 
-Both workflows above that build a Docker image (`build-and-deploy-to-openmrs-jfrog.yml` and
-`release-to-openmrs-jfrog.yml`) share the same QEMU/Buildx/login/build-push steps via the
-`.github/actions/build-and-push-docker` composite action, so that logic only needs to change in one
-place. Similarly, both share the same `mvn deploy` + version-extraction steps via
-`.github/actions/maven-deploy` — the snapshot workflow uses it for its one deploy, and the release
-workflow uses it a second time,
+All four workflows above that build a Docker image (`build-and-deploy-to-sonatype.yml`,
+`build-and-deploy-to-openmrs-jfrog.yml`, `release-to-sonatype.yml`, `release-to-openmrs-jfrog.yml`)
+share the same QEMU/Buildx/login/build-push steps via the `.github/actions/build-and-push-docker`
+composite action, so that logic only needs to change in one place. Similarly, all four also share
+the same `mvn deploy` + version-extraction steps via `.github/actions/maven-deploy` — the two
+snapshot workflows use it for their one deploy, and the two release workflows use it a second time,
 after `release:prepare`/`release:perform`, to deploy the next development version (see above). Both
 are internal implementation details of those workflows, not something a distro repo calls directly.
 
 ### Base image variants
 
-Both of those workflows can also push additional tags of `image_name` built from the same
+Each of those four workflows can also push additional tags of `image_name` built from the same
 distro on variants of the `openmrs/openmrs-core` base image — for example, on Java 8 to match
 production servers, while `latest` and the plain version tag stay on the default (Java 17) base
 image. Pass `image_variants`, one variant per line as `<tag suffix>=<base image variant>`; each is
@@ -155,7 +258,7 @@ one adds noticeably to the job's run time.
 
 ### Docker context and platforms
 
-Each of the two takes two more optional inputs, passed to `build-and-push-docker`:
+Each of the four takes two more optional inputs, passed to `build-and-push-docker`:
 
 - `docker_context`: the Docker build context, relative to the repo root (default
   `distro/target/distro/web`, a distro with a `distro/` module). The release workflows build the
