@@ -1,0 +1,187 @@
+name: Execute pihemr Playwright e2e tests
+
+# Runs the Playwright e2e tests of a distro (its e2e/ folder: zl-emr, pihsl-emr, pihliberia-emr, ces-emr) against a fresh instance of the distro's image, restored from
+# the nightly seed. It replaces execute-pihemr-smoke-tests.yml (the Selenium suite of PIH/mirebalais-smoke-tests). The tests come from the checkout of the calling repo
+# at the commit that triggered it; the server is the published image, as with the smoke tests.
+
+on:
+  workflow_call:
+    inputs:
+      image_name:
+        description: OpenMRS image name, without tag
+        required: true
+        type: string
+      pih_config:
+        description: Full PIH config chain to test, matching what the site's real CI server actually runs (e.g. "liberia,liberia-harper,liberia-harper-jjd-ci").
+        required: true
+        type: string
+      seed_image_name:
+        description: Full seed image name, without tag; pass the exact value the corresponding build-seeded-images.yml job produces.
+        required: true
+        type: string
+      e2e_dir:
+        description: Folder of the Playwright project in the calling repo
+        required: false
+        type: string
+        default: e2e
+      e2e_grep:
+        description: Only run the tests whose title matches this regular expression (npx playwright test --grep), e.g. "@smoke". Empty runs every test.
+        required: false
+        type: string
+        default: ''
+      e2e_profile:
+        description: Value of E2E_PROFILE (which profile of _availability.e2e.json the server is), when it is not the repo's default profile.
+        required: false
+        type: string
+        default: ''
+      e2e_workers:
+        description: Number of Playwright workers (E2E_WORKERS)
+        required: false
+        type: string
+        default: '3'
+      e2e_timeout_factor:
+        description: Multiplier of the test, expect and action timeouts (E2E_TIMEOUT_FACTOR)
+        required: false
+        type: string
+        default: '1'
+      admin_user_password:
+        description: Admin user password baked into this site's seed data.
+        required: false
+        type: string
+        default: Admin123
+      tools_ref:
+        description: Ref of openmrs-contrib-distro-tools to check out (branch/tag/SHA). Defaults to its default branch. Set this to validate changes to this workflow itself, or to bin/openmrs-docker or openmrs/, from a branch before merging.
+        required: false
+        type: string
+        default: ''
+      notify_ci_dashboard:
+        description: Notify PIH/ci-dashboard via repository_dispatch when this job finishes
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      DOCKERHUB_PASSWORD:
+        required: true
+
+jobs:
+  e2e-test:
+    runs-on: ubuntu-latest
+    # The full suite of zl-emr is about 500 tests.
+    timeout-minutes: 80
+    env:
+      # Name of the openmrs-docker instance. The runner is ephemeral and runs a single instance, so it can be a constant.
+      INSTANCE_NAME: e2e
+    steps:
+      - name: Check out the calling repo (the e2e tests)
+        uses: actions/checkout@v7
+
+      - name: Check out openmrs-contrib-distro-tools
+        uses: actions/checkout@v7
+        with:
+          repository: PIH/openmrs-contrib-distro-tools
+          ref: ${{ inputs.tools_ref }}
+          path: .openmrs-contrib-distro-tools
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: pihci
+          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+
+      - name: Create instance
+        env:
+          OPENMRS_IMAGE_NAME: ${{ inputs.image_name }}
+          OPENMRS_PIH_CONFIG: ${{ inputs.pih_config }}
+          # avoid OOM/swap-thrashing on the 7GB ubuntu-latest runner
+          OPENMRS_DB_OPT_innodb_buffer_pool_size: 1G
+        run: .openmrs-contrib-distro-tools/bin/openmrs-docker ${{ env.INSTANCE_NAME }} create
+
+      - name: Initialize from seed
+        run: .openmrs-contrib-distro-tools/bin/openmrs-docker ${{ env.INSTANCE_NAME }} initialize --from-image "${{ inputs.seed_image_name }}:latest"
+
+      - name: Start stack
+        run: .openmrs-contrib-distro-tools/bin/openmrs-docker ${{ env.INSTANCE_NAME }} start
+
+      - name: Wait for OpenMRS to be fully initialized
+        run: .openmrs-contrib-distro-tools/bin/openmrs-docker ${{ env.INSTANCE_NAME }} wait
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ${{ inputs.e2e_dir }}/.nvmrc
+          cache: npm
+          cache-dependency-path: ${{ inputs.e2e_dir }}/package-lock.json
+
+      - name: Install e2e dependencies
+        working-directory: ${{ inputs.e2e_dir }}
+        run: npm ci
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles(format('{0}/package-lock.json', inputs.e2e_dir)) }}
+
+      - name: Install Playwright browsers
+        working-directory: ${{ inputs.e2e_dir }}
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright install-deps chromium
+          else
+            npx playwright install --with-deps chromium
+          fi
+
+      - name: Run Playwright tests
+        working-directory: ${{ inputs.e2e_dir }}
+        env:
+          E2E_BASE_URL: http://localhost:8080/openmrs
+          E2E_USER_ADMIN_USERNAME: admin
+          E2E_USER_ADMIN_PASSWORD: ${{ inputs.admin_user_password }}
+          E2E_WORKERS: ${{ inputs.e2e_workers }}
+          E2E_TIMEOUT_FACTOR: ${{ inputs.e2e_timeout_factor }}
+          E2E_PROFILE: ${{ inputs.e2e_profile }}
+          E2E_GREP: ${{ inputs.e2e_grep }}
+        run: |
+          args=()
+          if [ -n "$E2E_GREP" ]; then
+            args+=(--grep "$E2E_GREP")
+          fi
+          if [ -z "$E2E_PROFILE" ]; then
+            unset E2E_PROFILE
+          fi
+          npx playwright test "${args[@]}"
+
+      # github.repository is "<owner>/<repo>", and a "/" isn't allowed in an artifact name
+      - name: Resolve repo name
+        if: always()
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY#*/}" >> $GITHUB_ENV
+
+      # Also runs when the tests fail (or the job is cancelled), which is when the report is needed. The HTML report
+      # (playwright-report/) embeds the videos and traces of the failed tests (the project config records them with
+      # `retain-on-failure`); open it with `npx playwright show-report <unzipped folder>`. The raw videos and traces are
+      # also in test-results/.
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          # Unique per run and per attempt: a re-run keeps the run id, and an artifact name can't be reused within a run
+          name: playwright-report-${{ env.REPO_NAME }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ inputs.e2e_dir }}/playwright-report/
+            ${{ inputs.e2e_dir }}/test-results/
+            ${{ inputs.e2e_dir }}/results.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  notify-ci-dashboard:
+    needs: e2e-test
+    if: always() && inputs.notify_ci_dashboard == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify ci-dashboard (e2e tests finished)
+        continue-on-error: true
+        uses: PIH/openmrs-contrib-distro-tools/.github/actions/notify-ci-dashboard@main
+        with:
+          token: ${{ secrets.GHA_WRITE_TOKEN }}
+          phase: finished
