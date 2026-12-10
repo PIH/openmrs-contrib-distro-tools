@@ -40,10 +40,10 @@ on:
         type: string
         default: '3'
       e2e_timeout_factor:
-        description: Multiplier of the test, expect and action timeouts (E2E_TIMEOUT_FACTOR)
+        description: Multiplier of the test, expect and action timeouts (E2E_TIMEOUT_FACTOR). The instance has just started and is slow under parallel workers, so 3 by default; 1 is the timeout the tests are written for.
         required: false
         type: string
-        default: '1'
+        default: '3'
       admin_user_password:
         description: Admin user password baked into this site's seed data.
         required: false
