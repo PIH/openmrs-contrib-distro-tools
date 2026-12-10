@@ -541,9 +541,9 @@ identifying values to check them, and don't paste them anywhere.
 4. Check the application: logins, a patient search, a few pages; the distribution's smoke tests.
 5. Open it to its users (the normal `OPENMRS_HTTP_PORT`, `pihx <name> start`), and remove the hold
    (`sudo rm /etc/puppet/build-disabled-<instance>`) on a Puppet host.
-6. Delete the run directory, `keep.sql`, the `.restored*` runtime properties and, if `openmrs-db
-   sql` left one, `openmrs-db-sql.log` in the instance directory: each holds the source's data or
-   secrets.
+6. Delete the run directory, `keep.sql`, the `.restored*` runtime properties, `initialize`'s
+   `initialize-<service>.log` and, if `openmrs-db sql` left one, `openmrs-db-sql.log` in the
+   instance directory: each holds the source's data or secrets.
 
 ## Turning this into a command
 

@@ -39,6 +39,9 @@ ARCHIVE_EXTENSIONS = ("7z", "zip", "tar.gz", "tgz", "tar")
 SEED_DIR = "/seed"
 VARIABLE = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)")
 DEFAULT_TIMEOUT = 3600
+# How a restore's own script marks a line of a service's log for initialize to print: the rest of
+# the log is kept, not printed (Restore.report).
+RESTORE_MESSAGE = "pihx-restore: "
 
 
 def note(message):
@@ -595,7 +598,18 @@ class Restore:
             if wait.returncode != 0:
                 raise CliError(f"{svc} didn't become healthy; its log is in "
                                f"{self.save_log(svc, cid)}")
+            self.report(svc, self.save_log(svc, cid))
         self.compose.run("down")
+
+    def report(self, svc, path):
+        """After <svc> became healthy: prints what the restore's own scripts said in its log (their
+        lines that start with RESTORE_MESSAGE, e.g. hand-routines-to-account.sh's), and where the
+        whole log is kept. Only those lines: the rest is the database's, whose messages can quote
+        rows."""
+        for line in path.read_text().splitlines():
+            if line.startswith(RESTORE_MESSAGE):
+                print(f"{svc}: {line[len(RESTORE_MESSAGE):]}", file=sys.stderr)
+        print(f"{svc}'s log of the restore is in {path}", file=sys.stderr)
 
     def save_log(self, svc, cid):
         """Writes container <cid>'s whole log to initialize-<svc>.log in the instance directory,

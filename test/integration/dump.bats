@@ -292,6 +292,10 @@ DELIMITER ;
 EOF
     run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
     assert_success
+    # What the restore's own scripts say is printed; the rest of the log is kept, not printed.
+    assert_output --partial "openmrs-db: Handing 3 routines and triggers of openmrs from root to openmrs"
+    refute_output --partial "[Entrypoint]"
+    assert [ -f "$PIHX_HOME/$NAME/initialize-openmrs-db.log" ]
     "$BIN/openmrs-docker" "$NAME" start >/dev/null 2>&1
     wait_for_mysql "$NAME-openmrs-db" root openmrs
 

@@ -8,19 +8,21 @@
 # without SYSTEM_USER can't drop or replace an object whose definer has it, and OpenMRS's Liquibase
 # re-creates its routines at every start, as the instance's account. MySQL 5.6 and MariaDB have no
 # such rule, so there is nothing to do on them. Only root@localhost's objects change hands, and only
-# in the instance's database: the account has no privileges in any other database a dump holds. Views are left alone:
-# replacing a view root defined works.
+# in the instance's database: the account has no privileges in any other database a dump holds.
+# Views are left alone: replacing a view root defined works.
 #
 # It dumps those routines and triggers (no tables, no rows), names the account as their definer
 # (root may name any), and loads them back. The import runs without binary logging, so creating
 # functions needs nothing more.
 #
 # The entrypoint runs it if it is executable and sources it otherwise, so the body is a subshell:
-# its exit and shell options never reach the entrypoint.
+# its exit and shell options never reach the entrypoint. Its lines that start with "pihx-restore: "
+# are printed by initialize; the rest of the log is kept, not printed.
 (
 set -euo pipefail
 
-# The root password goes in a defaults file on a pipe, as the entrypoint does, never on a command line.
+# The root password goes in a defaults file on a pipe, as the entrypoint does, never on a command
+# line.
 as_root() { # <mysql|mysqldump> [args...]
     local client=$1; shift
     "$client" --defaults-extra-file=<(printf '[client]\npassword="%s"\n' "$MYSQL_ROOT_PASSWORD") \
@@ -41,7 +43,8 @@ count=$(as_root mysql -N -e "
              WHERE trigger_schema = '$db' AND definer = 'root@localhost')")
 [ "$count" -gt 0 ] || exit 0
 
-echo "Handing $count routines and triggers of $db from root to $MYSQL_USER, so it can replace them."
+echo "pihx-restore: Handing $count routines and triggers of $db from root to $MYSQL_USER," \
+    "so it can replace them."
 as_root mysqldump --no-data --no-create-info --routines --triggers --add-drop-trigger \
         --skip-comments "$db" |
     sed "s/DEFINER=\`root\`@\`localhost\`/DEFINER=\`$MYSQL_USER\`@\`%\`/" |

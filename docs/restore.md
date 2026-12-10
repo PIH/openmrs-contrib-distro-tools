@@ -72,7 +72,7 @@ down, and removes the staging volumes the overlays declare. A restored service m
 checks a Percona backup's MySQL version and picks its XtraBackup; `openmrs`'s finds
 the owner for `openmrs-data`), and `restore/finish`, run once the restore has worked. It creates the
 instance's volumes that don't exist yet (labelled `pihx.instance=<name>`, as `start` would). If
-anything fails, it removes the containers and every volume it made in that run, and only those, and undoes what a `finish` wrote to the instance's env files. A database that doesn't become healthy (e.g. a dump it can't import) fails `initialize` (the dump overlays set `restart: "no"`, so it stops rather than restarting on a half-imported data directory) and leaves its whole log in `<instance dir>/initialize-<service>.log`, readable by its owner only: not printed, since a database's errors can quote rows. Archives are extracted by
+anything fails, it removes the containers and every volume it made in that run, and only those, and undoes what a `finish` wrote to the instance's env files. A database that doesn't become healthy (e.g. a dump it can't import) fails `initialize` (the dump overlays set `restart: "no"`, so it stops rather than restarting on a half-imported data directory) and leaves its whole log in `<instance dir>/initialize-<service>.log`, readable by its owner only: not printed, since a database's errors can quote rows. A database that does become healthy leaves its log there too; `initialize` prints only the log's lines that the restore's own scripts start with `pihx-restore: ` (e.g. how many routines it handed over, below). Archives are extracted by
 `utils/lib/in-container/extract.sh`, into a volume, never onto the host.
 
 `openmrs-docker <name> initialize` is the same command (it also says when an image given to
@@ -373,7 +373,8 @@ become the definer of its functions, procedures and triggers. From MySQL 8.0.16 
 re-creates its routines at every start as the instance's account: zldmu's first 8.4 start failed on
 `DROP PROCEDURE`. So after the import, on MySQL 8, the restore hands the `openmrs` database's
 routines and triggers from root to the instance's account
-([hand-routines-to-account.sh](../services/openmrs-db/restore/hand-routines-to-account.sh)).
+([hand-routines-to-account.sh](../services/openmrs-db/restore/hand-routines-to-account.sh)), and
+`initialize` prints how many (`openmrs-db: Handing 192 routines and triggers of openmrs ...`).
 Other databases in the dump keep root as their definer.
 
 `test/integration/dump.bats` restores such a dump and checks that the row counts, functions, views
