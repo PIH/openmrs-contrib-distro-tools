@@ -290,6 +290,12 @@ ENV_WARNING_TEXT="Put back the ones the current volumes were made with before yo
     assert_output --partial "Type the instance's name ($NAME) to go on (next: it stops the instance; no archive is made): "
     assert_output --partial "Type replace to remove ${NAME}_db-data"
     assert_output --partial "the replaced volumes weren't archived"
+    # In its place, before the restore creates the volume again, even with the output in a pipe.
+    removed=$(grep -n "^Removed volume ${NAME}_db-data$" <<< "$output" | cut -d: -f1)
+    created=$(grep -n "^Created volume ${NAME}_db-data$" <<< "$output" | cut -d: -f1)
+    assert [ -n "$removed" ]
+    assert [ -n "$created" ]
+    assert [ "$removed" -lt "$created" ]
     assert_equal "$(archives)" ""
     run version_and_marker "$MYSQL_IMAGE"
     assert_output '5.6 2'

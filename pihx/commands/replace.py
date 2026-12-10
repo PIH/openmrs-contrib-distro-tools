@@ -624,7 +624,7 @@ def run(inst, restore, rset, options):
             note(interrupted())
         raise
     for v in doomed:
-        print(f"Removed volume {v}")
+        print(f"Removed volume {v}", file=sys.stderr)
     return dest.path if dest is not None else None
 
 
