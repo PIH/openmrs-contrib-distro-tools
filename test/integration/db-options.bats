@@ -152,6 +152,9 @@ binlog_files() { # <instance>
     # a derived column (utf8mb3 here) compares with a utf8mb3_general_ci column without a collation error
     run mysql_exec "$name-openmrs-db" openmrs 'CREATE TABLE openmrs.c (v VARCHAR(5) COLLATE utf8mb3_general_ci); INSERT INTO openmrs.c VALUES ("x"); CREATE TEMPORARY TABLE openmrs.t AS SELECT "x" AS c; SELECT COUNT(*) FROM openmrs.t JOIN openmrs.c ON openmrs.t.c = openmrs.c.v'
     assert_output 1
+    # the optimizer picks its own search depth, instead of trying every join order of a large report query
+    run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@optimizer_search_depth'
+    assert_output 0
     # binary logging stays at the 8.x default (on, 30 days)
     run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@log_bin, @@binlog_expire_logs_seconds'
     assert_output $'1\t2592000'
