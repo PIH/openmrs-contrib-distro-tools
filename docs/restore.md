@@ -367,6 +367,16 @@ a second rather than at every commit (`innodb_flush_log_at_trx_commit=2`; the du
 override the instance's own settings of the same options, and step 8's start has the instance's own
 again.
 
+The import uses the instance's own `innodb_buffer_pool_size`. On 8.4 it matters more than on 5.6: 8.4
+has InnoDB's change buffer off by default, so once a big table's indexes no longer fit in the buffer
+pool, each index entry inserted is a random read. A synthetic import of 6 million `obs` rows took
+446 s on 5.6 and 1638 s on 8.4 with a 256M buffer pool, and 168 s and 243 s with 4G. The change
+buffer isn't turned on for the import: MySQL's tuning guide warns against it for bulk loads, and
+MariaDB removed it for corruption bugs. If an import is slow, raise the instance's buffer pool for it
+(OpenMRS isn't running yet), and set it back before step 8. With 4G, 8.4 was still 1.4 times as slow
+as 5.6: the import is CPU-bound, and 8.4's server used 1.85 times the CPU for the same rows, which
+matches published benchmarks of 8.x and which no setting removes.
+
 The import runs as root, and a dump taken with `--strip-definers` names no definers, so root would
 become the definer of its functions, procedures and triggers. From MySQL 8.0.16 an account without
 `SYSTEM_USER` can't drop or replace an object whose definer has it, and OpenMRS's Liquibase
