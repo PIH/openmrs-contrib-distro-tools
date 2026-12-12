@@ -359,8 +359,9 @@ EOF
 }
 
 # A bulk import doesn't need crash safety (a failed one is removed and run again), so initialize
-# relaxes what makes InnoDB write each page many times over; the next start has the defaults.
-@test "on 8.4, initialize imports with a 2G redo log, no doublewrite and no flush per commit; the next start has the defaults" {
+# relaxes what makes InnoDB write each page many times over, and turns on the change buffer
+# 8.4 has off; the next start has the defaults.
+@test "on 8.4, initialize imports with a 2G redo log, no doublewrite, no flush per commit and the change buffer on; the next start has the defaults" {
     NAME="$(instance)"
     create_instance "$NAME" --services=openmrs-db
     cat "$REPO_ROOT/services/openmrs-db/mysql-8.4.env" >> "$(env_file_of "$NAME" openmrs-db)"
@@ -369,17 +370,18 @@ EOF
     # The dump records the importing server's settings.
     write_tiny_dump out.sql
     echo 'CREATE TABLE seen AS SELECT @@innodb_redo_log_capacity AS redo_capacity, @@innodb_doublewrite AS doublewrite,
-              @@innodb_flush_log_at_trx_commit AS flush_at_commit;' >> out.sql
+              @@innodb_flush_log_at_trx_commit AS flush_at_commit,
+              @@innodb_change_buffering AS change_buffering;' >> out.sql
     run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
     assert_success
 
     "$BIN/openmrs-docker" "$NAME" start >/dev/null 2>&1
     wait_for_mysql "$NAME-openmrs-db" root openmrs
-    run mysql_exec "$NAME-openmrs-db" openmrs 'SELECT redo_capacity, doublewrite, flush_at_commit FROM openmrs.seen'
-    assert_output $'2147483648\tOFF\t2'
+    run mysql_exec "$NAME-openmrs-db" openmrs 'SELECT redo_capacity, doublewrite, flush_at_commit, change_buffering FROM openmrs.seen'
+    assert_output $'2147483648\tOFF\t2\tall'
     run mysql_exec "$NAME-openmrs-db" openmrs \
-        'SELECT @@innodb_redo_log_capacity, @@innodb_doublewrite, @@innodb_flush_log_at_trx_commit'
-    assert_output $'104857600\tON\t1'
+        'SELECT @@innodb_redo_log_capacity, @@innodb_doublewrite, @@innodb_flush_log_at_trx_commit, @@innodb_change_buffering'
+    assert_output $'104857600\tON\t1\tnone'
 }
 
 # What the 8.4 server's strict mode does to the zero-date row once it is loaded.
