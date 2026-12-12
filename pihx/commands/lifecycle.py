@@ -170,6 +170,7 @@ def start_stack(inst, compose, *up_options, build=False):
     """(With <build>, builds the images the compose files build, then) brings the instance up with
     the start-env scripts' values, then fails if a setup container did. Its missing volumes are
     created before anything starts (a start-env script may start a container)."""
+    instance_module.refuse_if_incomplete(inst, "start")
     before = instance_images(inst, compose)
     if build:
         compose.run("build")
@@ -186,6 +187,7 @@ def cmd_start(name, args):
     _no_arguments(args, "start")
     inst = _open(name)
     with lock.hold(inst, lock.wait_seconds(), command="start"):
+        instance_module.refuse_if_incomplete(inst, "start")
         start_stack(inst, compose_module.Compose(inst))
     return 0
 
@@ -209,6 +211,7 @@ def cmd_start_locked(name, args):
             held = True
     if not held:
         raise CliError("_start is for service commands that hold the lock; use 'start'", status=2)
+    instance_module.refuse_if_incomplete(inst, "start")
     start_stack(inst, compose_module.Compose(inst))
     return 0
 
@@ -219,6 +222,7 @@ def cmd_update(name, args):
     compose = compose_module.Compose(inst)
     # One hold: a deploy mustn't be interleaved with another command between its pull and its up.
     with lock.hold(inst, lock.wait_seconds(), command="update"):
+        instance_module.refuse_if_incomplete(inst, "update")
         update_stack(inst, compose)
     return 0
 
@@ -227,6 +231,7 @@ def update_stack(inst, compose, build=False):
     """Pulls, (with <build>, builds), brings the instance up (with the start-env scripts' values)
     removing the containers of services it no longer has, fails if a setup container did, and
     removes the images replaced. Its missing volumes are created before anything starts."""
+    instance_module.refuse_if_incomplete(inst, "update")
     # Images before the pull, so the ones it replaces can go.
     before = instance_images(inst, compose)
     # This repo's images first: an unpublished one is built, so the pull (which skips images that
@@ -258,6 +263,7 @@ def cmd_restart(name, args):
         raise CliError(f"usage: pihx {name} restart [service...]", status=2)
     inst = _open(name)
     with lock.hold(inst, lock.wait_seconds(), command="restart"):
+        instance_module.refuse_if_incomplete(inst, "restart")
         compose_module.Compose(inst).run("restart", *args)
     return 0
 
@@ -376,6 +382,8 @@ def cmd_run_service(name, args):
         raise CliError(f"usage: pihx {name} run-service [--pull] <service> [command...]", status=2)
     svc, command = rest[0], rest[1:]
     inst = _open(name)
+    # Before the config call below; a job waits for the lock, so _run checks again once it holds it.
+    instance_module.refuse_if_incomplete(inst, "run-service")
     compose = compose_module.Compose(inst)
     # All profiles, and the instance's override files too: any container Compose knows.
     defined = json.loads(compose.run("--profile", "*", "config", "--format", "json",
@@ -405,6 +413,7 @@ def cmd_run_service(name, args):
 
 
 def _run(inst, compose, svc, command, pull, job):
+    instance_module.refuse_if_incomplete(inst, "run-service")
     images.ensure(compose)
     volumes.ensure(compose)
     # Named explicitly, so a profiled service's image is pulled too (a plain `pull` skips them).

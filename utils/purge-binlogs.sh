@@ -3,7 +3,7 @@
 # Run it before turning binary logging off: the server can't purge them afterwards.
 #
 # Usage: openmrs-utils purge-binlogs (--container=<name> | --host=<host> [--port=3306]
-#            [--client-image=mysql:5.6]) [--user=root]
+#            [--client-image=<MYSQL_CLIENT_IMAGE>]) [--user=root]
 #   MYSQL_PASSWORD  password for --user, who needs SUPER or BINLOG_ADMIN (required)
 set -euo pipefail
 # shellcheck source=lib/common.sh

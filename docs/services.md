@@ -175,6 +175,74 @@ their presence:
 
 What the entries look like to a user is in [Initializing an instance](restore.md).
 
+`initialize` refuses volumes that already exist, unless given `--replace`. `--replace` is the one
+command that removes data volumes on a production (for example Puppet-managed) instance. It replaces
+only the volumes of the services in its source, never the backups volume. It lists them, asks for the
+instance's name, archives them (unless `--no-archive`), and asks for `replace` before removing them.
+Until the restore succeeds, a marker keeps the instance from starting. On failure it removes only
+what it made.
+
+`pihx <instance> initialize --from <dir> --replace [--archive-to=<dir> | --no-archive]` (or
+`--from-image <image>`) works like this:
+
+- **What it replaces.** Only the services with an entry in the source. Of each, the volumes the
+  restore writes: those its overlays (and their `after`) declare, and those a container they run
+  mounts read-write. A volume of such a service that nothing in the restore writes (e.g.
+  `biometrics-licensing`) is kept, and so are all the volumes of services with no entry. The backups
+  volume is never replaced: an override that makes it a candidate is a refusal, as is any candidate
+  that isn't named `<instance>_<volume>`, isn't labelled for the instance, or isn't declared by a
+  `compose.yaml` or overlay (not only by an `<svc>.override.yaml`). The staging volumes an earlier
+  failed run left (`db-init`, `percona-staging`) are removed with them, and not archived. If there
+  is nothing to replace, it is a plain `initialize`, which refuses while the instance is running
+  (it would stop it).
+- **Checks before anything is stopped or deleted.** Plain `initialize`'s checks, and that no
+  container outside the instance uses a volume it replaces; that every image the restore needs is on
+  the host (it pulls a missing one, and refuses if it can't); and the free space, counting what the
+  old volumes free (a service needs at least their size, the best guide to the size of the new
+  ones) less the archive. The prepare hooks run too. It then lists what it replaces, keeps and
+  removes as staging, and asks for the instance's name. Any other answer changes nothing. Its env
+  and override files are compared with how they were at the start just before the removal, so a
+  change while it waited refuses.
+- **The archive.** After the name, it stops the instance gracefully (`compose stop -t 300`, then
+  down: the database isn't killed) and archives the replaced volumes, as [`archive`](instances.md#archive-and-destroy)
+  does but only those, with the env and override files and a `RESTORE.txt` for putting them back. The
+  default is `$PIHX_HOME/<instance>.replaced-<UTC time>/`; `--archive-to` gives a new or empty
+  directory, outside the source. Where `PIHX_HOME` isn't writable (a Puppet host) the default fails,
+  and the message names `--archive-to` and `--no-archive`. Then it asks for `replace`; any other
+  answer deletes nothing and leaves the instance stopped.
+- **`--no-archive`** skips the archive and nothing else: the list, both questions, the stop and
+  every check stay, and the messages say that nothing of the replaced volumes is kept. Use it when
+  you have a backup of your own. Both options are errors without `--replace`, and together; there
+  is no `--force`.
+- **The marker.** Just before the removal it writes `.initialize-incomplete` in the instance
+  directory, naming the archive, the time, the volumes it removes (not the staging ones) and the
+  source (`--from <dir>` or `--from-image <image>`; a value with a newline is refused). It is
+  written whole to a temporary file and renamed, so a failed write leaves the earlier marker. A
+  re-run that writes it again keeps the volumes the earlier one names and its archive, the one
+  holding what the first run removed; an archive the re-run makes is named after it, and the
+  failure and refusal messages name them all. While it exists,
+  `initialize` (with `--replace` or without) refuses, before anything is created, a source whose
+  restore doesn't write every volume it names: the run would create the others empty and clear
+  the marker. A marker without the list (from an older pihx) is refused the same way, since no
+  source can be shown to restore what it removed. Otherwise `initialize` removes it when the
+  restore succeeds. Run again with `--replace` and the same source, it finishes the job: if none
+  of the volumes it would remove is there, there is nothing to ask about; if some are (a partial
+  removal, or staging volumes a killed run left), it lists them and asks again (plain
+  `initialize` refuses while any other restore volume, such as a kept `openmrs-data`, exists).
+  While it exists, `start`, `restart`, `update` and `run-service` refuse, with a message that
+  names the command that finishes it, and the archive and its `RESTORE.txt`, or says to use your
+  own backup: without it they would create the missing volumes empty, and an EMR would come up
+  blank and look healthy. To finish, run that command (after a partial removal, add
+  `--no-archive`: the archive already holds them all). To start anyway, remove the file: that is
+  the override.
+- **When it stops.** Before the removal nothing is deleted. A failure or an interrupt (Ctrl-C,
+  SIGHUP, SIGTERM: run it in `tmux` or `screen`) after it removes what the run made, and leaves the
+  marker and the instance stopped; the message says so, and names the archive. Its env files are
+  as you left them, which may already hold settings for the new source (e.g. a new image tag):
+  put back the ones the current volumes were made with before you start it. A removal that
+  stops partway names what is left; the archive holds all the replaced volumes, so a re-run
+  archives only what is left: pass `--no-archive` then.
+
 ### Backup
 
 Every service says what happens to its data in its manifest's `backup`, so a new service can't go

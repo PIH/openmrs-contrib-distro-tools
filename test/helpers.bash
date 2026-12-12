@@ -123,11 +123,12 @@ mysql_exec() { # <container> <root password> <sql>
 # Starts a MySQL container with a named data volume (<name>-data) holding an `openmrs` database
 # (marker row 1) and a `malawi` database (marker row 2). Credentials match openmrs-db's
 # defaults, so a physical restore of it is usable by an instance created with those defaults.
-start_source_db() { # <name>
+# <image> is MYSQL_IMAGE (5.6) unless given (e.g. mysql:8.4).
+start_source_db() { # <name> [image]
     docker run -d --name "$1" -v "$1-data:/var/lib/mysql" -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro \
         -e MYSQL_ROOT_PASSWORD=openmrs -e MYSQL_DATABASE=openmrs \
         -e MYSQL_USER=openmrs -e MYSQL_PASSWORD=openmrs \
-        "$MYSQL_IMAGE" --log-bin=mysql-bin --server-id=1 >/dev/null
+        "${2:-$MYSQL_IMAGE}" --log-bin=mysql-bin --server-id=1 >/dev/null
     wait_for_mysql "$1" root openmrs
     mysql_exec "$1" openmrs "
         CREATE TABLE openmrs.marker (id INT) ENGINE=InnoDB; INSERT INTO openmrs.marker VALUES (1);
@@ -162,6 +163,18 @@ db_root_query_in_volume() { # <volume> <sql>
 
 db_marker_in_volume() { # <volume>
     db_query_in_volume "$1" 'SELECT id FROM marker'
+}
+
+# One section of a fingerprint (e.g. rows), without its header.
+fingerprint_section() { # <file> <section>
+    awk -v want="[$2]" '/^\[/ { on = ($0 == want); next } on' "$1"
+}
+
+# The volumes named <prefix>_... that Docker created since <since> (seconds since the epoch), even
+# those removed since: shows a refusal came before any volume was made.
+volumes_created_since() { # <since> <prefix>
+    docker events --since "$1" --until "$(( $(date +%s) + 1 ))" --filter type=volume --filter event=create \
+        --format '{{.Actor.ID}}' | grep "^$2_" || true
 }
 
 # --- openmrs-docker --------------------------------------------------------------------------------
@@ -255,6 +268,13 @@ create_instance() { # <name> [create options...]
     "$BIN/openmrs-docker" "$name" create "$@" >/dev/null
 }
 
+# As create_instance, with openmrs-db on MySQL 8.4 and its 8.4 options (services/openmrs-db/mysql-8.4.env).
+create_instance_84() { # <name> [create options...]
+    create_instance "$@"
+    cat "$REPO_ROOT/services/openmrs-db/mysql-8.4.env" >> "$(env_file_of "$1" openmrs-db)"
+    set_env_value "$1" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
+}
+
 # Runs `openmrs-docker <name> initialize <args>` via bats `run`, capped so a hung restore fails the
 # test instead of waiting out initialize's own hour-long wait.
 run_initialize() { # <name> <initialize args...>
@@ -322,6 +342,12 @@ remove_test_instance() { # <name>
 # Runs `<command> <name> destroy` via bats `run`, typing the instance's name and then `delete`.
 run_destroy() { # <bin/pihx or bin/openmrs-docker> <name>
     run bash -c 'printf "%s\ndelete\n" "$2" | "$1" "$2" destroy' _ "$1" "$2"
+}
+
+# Runs `<command> <name> initialize <args> --replace` via bats `run`, typing <answers> (one line per
+# prompt, e.g. "$NAME"$'\nreplace'), capped as run_initialize is.
+run_replace() { # <bin/pihx or bin/openmrs-docker> <name> <answers> <initialize args...>
+    run bash -c 'printf "%s\n" "$3" | timeout 300 "$1" "$2" initialize "${@:4}" --replace' _ "$@"
 }
 
 # A tiny, valid logical dump (plain SQL), for tests that need initialize to have a db source but

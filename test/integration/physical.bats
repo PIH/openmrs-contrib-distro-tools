@@ -92,3 +92,26 @@ restore_physical() { # [backup-percona args...]
     mysql_exec "$SRC_DB" s3cret-root-pw "SET PASSWORD FOR 'root'@'%' = PASSWORD('openmrs');"
     assert_equal "$status_before_restore" 0
 }
+
+@test "an 8.4 server's physical backup converts and restores into an 8.4 instance, its password on no command line" {
+    # a password with the characters an option file escapes (the 8.4 backup passes it in one)
+    local src pw='s3cret-84"\root-pw' before="$BATS_TEST_TMPDIR/before.txt" after="$BATS_TEST_TMPDIR/after.txt" datadir
+    src=$(res src84)
+    start_source_db "$src" mysql:8.4
+    mysql_exec "$src" openmrs "ALTER USER 'root'@'%' IDENTIFIED BY 's3cret-84\"\\\\root-pw'; ALTER USER 'root'@'localhost' IDENTIFIED BY 's3cret-84\"\\\\root-pw'"
+    MYSQL_PASSWORD=$pw "$UTILS/fingerprint.sh" --container="$src" --output="$before"
+    record_docker_argv
+    MYSQL_PASSWORD=$pw assert_not_in_ps_while "$pw" \
+        "$UTILS/backup-percona.sh" --container="$src" --volume="$src-data" --output=backup
+    assert_not_in_docker_argv "$pw"
+    datadir=$("$UTILS/convert-percona-backup.sh" --backup-dir=backup --output-dir="$BATS_TEST_TMPDIR/datadir" 2>/dev/null)
+    NAME="$(instance)"
+    create_instance_84 "$NAME" --services=openmrs-db
+    run_initialize "$NAME" --from "$(from_folder openmrs-db.datadir "$datadir")"
+    assert_success
+    assert_output --partial "Set the password of root@%"
+    "$BIN/openmrs-docker" "$NAME" summary --output="$after" >/dev/null 2>&1
+    run fingerprint_section "$before" rows
+    assert_output "$(fingerprint_section "$after" rows)"
+    assert_output --partial 'openmrs.marker 1'
+}

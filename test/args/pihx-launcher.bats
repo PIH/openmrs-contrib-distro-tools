@@ -215,3 +215,17 @@ copy_tools() { # <dir>
     run "$BIN/pihx" inst version
     refute_output --partial "belongs to"
 }
+
+@test "initialize --archive-to makes the directory, passes it absolute, and removes it if left empty" {
+    copy_tools tools
+    printf '%s\n' 'import os, sys' 'print("PIHX_TO", os.environ.get("PIHX_TO"), os.environ.get("PIHX_TO_CREATED"))' \
+        'print(os.path.isdir(os.environ["PIHX_TO"]))' 'sys.exit(1)' > tools/pihx/__main__.py
+    for form in "--archive-to=arch" "--archive-to arch"; do
+        # shellcheck disable=SC2086
+        run tools/bin/pihx inst initialize --from d --replace $form
+        assert_failure
+        assert_line "PIHX_TO $(pwd -P)/arch 1"
+        assert_line "True"
+        [ ! -e arch ]
+    done
+}

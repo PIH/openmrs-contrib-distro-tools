@@ -113,7 +113,7 @@ _pihx_complete() {
     local option=$prev
     [[ $prev == = ]] && option=${COMP_WORDS[COMP_CWORD-2]}
     case $command:$option in
-        initialize:--from | archive:--to | copy-backup:--to)
+        initialize:--from | initialize:--archive-to | archive:--to | copy-backup:--to)
             _pihx_reply_dirs "$cur"
             return 0
             ;;
@@ -163,7 +163,7 @@ _pihx_complete() {
             ;;
         create) options="--services=" ;;
         config) options="--show-secrets" ;;
-        initialize) options="--from --from-image --pull" ;;
+        initialize) options="--from --from-image --pull --replace --archive-to --no-archive" ;;
         archive) options="--to=" ;;
         copy-backup) options="--to= latest" ;;
         destroy) options="--include-backups" ;;

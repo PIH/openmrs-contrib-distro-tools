@@ -37,11 +37,30 @@ services:
         rm -rf "$$STAGING"
 
   openmrs-db:
+    # A failed import should stop, not restart into a half-initialized data directory.
+    restart: "no"
     depends_on:
       restore-mysql-dump-archive:
         condition: service_completed_successfully
+    # Imported without binary logs or InnoDB's crash safety, as in dump.yaml.
+    environment:
+      OPENMRS_DB_OPT_skip_log_bin: ""
+      OPENMRS_DB_OPT_loose_innodb_redo_log_capacity: "2147483648"
+      OPENMRS_DB_OPT_innodb_doublewrite: "OFF"
+      OPENMRS_DB_OPT_innodb_flush_log_at_trx_commit: "2"
     volumes:
       - db-init:/docker-entrypoint-initdb.d
+      # As in dump.yaml: hands the routines and triggers the import made to the instance's account.
+      - type: bind
+        source: ${PIHX_TOOLS}/services/openmrs-db/restore/hand-routines-to-account.sh
+        target: /docker-entrypoint-initdb.d/zz-hand-routines-to-account.sh
+        read_only: true
+      # And counts the rows of every table, so the first queries are planned on real counts (the
+      # script says why).
+      - type: bind
+        source: ${PIHX_TOOLS}/services/openmrs-db/restore/analyze-tables.sh
+        target: /docker-entrypoint-initdb.d/zz-zz-analyze-tables.sh
+        read_only: true
 
 volumes:
   db-init:

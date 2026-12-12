@@ -177,6 +177,11 @@ for good.
 
 - Monitoring and alerting from `status.json` (TASKS-603).
 - Percona backups (`percona/percona.7z`) for the sites whose data warehouse refresh reads them.
+  [`backup-percona`](utilities.md) takes one by hand, in that layout (prepared, flat), with the
+  XtraBackup for the server's version: 2.4 for MySQL 5.6, 8.4 for 8.4. `initialize` restores either
+  into an instance of the same version only ([Percona backups](restore.md#percona-backups)).
+  XtraBackup refuses a server newer than itself, so wherever `mysql:8.4` is pulled for a server, pull
+  `percona/percona-xtrabackup:8.4` too (`test/run` pre-pulls both).
 - Upload destinations other than `azure`.
 - What happens when the disk fills during a long outage, beyond failing the run and recording it;
   a retention rule in Azure.

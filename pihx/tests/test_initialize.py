@@ -1,7 +1,10 @@
 import contextlib
+import dataclasses
 import io
 import json
+import os
 import subprocess
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -113,6 +116,90 @@ class ChooseTest(InitializeTest):
                          {"P7ZIP_IMAGE", "ARCHIVE_PASSWORD", "DB_RESTORE_NAME", "OWNER", "MAPPED"})
 
 
+class ToolImagesTest(InitializeTest):
+    def test_every_image_variable_is_read_including_a_versioned_one(self):
+        write(self.tools / "utils" / "lib" / "images.sh",
+              "# PERCONA_IMAGE=commented\nALPINE_IMAGE=alpine:3.21\nPERCONA_IMAGE=p:2.4\n"
+              "PERCONA_IMAGE_84=percona/percona-xtrabackup:8.4\nNOT_AN_IMAGE_NAME=x\n")
+        self.assertEqual(initialize.tool_images(self.inst), {
+            "ALPINE_IMAGE": "alpine:3.21", "PERCONA_IMAGE": "p:2.4",
+            "PERCONA_IMAGE_84": "percona/percona-xtrabackup:8.4"})
+
+
+class CheckSpaceTest(InitializeTest):
+    """check_space as plain initialize calls it, and with --replace's arguments."""
+
+    def setUp(self):
+        super().setUp()
+        self.choices = self.choose(("db.sql", "file"))
+        self.images = {"ALPINE_IMAGE": "alpine:3.21"}
+        self.size, self.df = "2048\n", ""
+        # Entries whose size can't be told: their paths.
+        self.unknown = set()
+        self.runs = []
+
+    def fake_docker(self, argv, **kwargs):
+        self.runs.append(argv[1:])
+        if "df" in argv:
+            return done(self.df)
+        if any(f'"source={p}"' in a for p in self.unknown for a in argv):
+            return done("x\n")
+        return done(self.size)
+
+    def check(self, **replace_args):
+        err = io.StringIO()
+        with mock.patch.object(initialize.subprocess, "run", self.fake_docker), \
+                contextlib.redirect_stderr(err):
+            initialize.check_space({}, self.images, self.choices, **replace_args)
+        return err.getvalue()
+
+    def test_without_the_new_arguments_it_behaves_as_before(self):
+        self.set_env({"DISK_SPACE_FREE_KB": "2000"})
+        with self.assertRaises(CliError) as raised:
+            self.check()
+        self.assertEqual(str(raised.exception),
+                         "not enough disk space on Docker's volumes: restoring the instance's "
+                         "volumes needs about 2.0M (plus 10%), and 2.0M is free. Free up space, "
+                         "or set SKIP_DISK_SPACE_CHECK=true to go ahead anyway.")
+        self.set_env({"DISK_SPACE_FREE_KB": "3000"})
+        self.assertEqual(self.check(), "Disk space: restoring the instance's volumes needs about "
+                                       "2.0M; 2.9M free on Docker's volumes.\n")
+        # Measured in a container on Docker's volumes when not given.
+        self.set_env({})
+        self.df = ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+                   "/dev/sda1 100 1 1000 1% /v\n")
+        with self.assertRaises(CliError):
+            self.check()
+        self.assertIn(["run", "--rm", "-v", "/v", "alpine:3.21", "df", "-Pk", "/v"], self.runs)
+        self.size = "x\n"
+        self.assertEqual(self.check(), "warning: couldn't estimate the disk space restoring the "
+                                       "instance's volumes needs; not checked.\n")
+
+    def test_an_entry_without_an_estimate_needs_its_replaced_volumes_size(self):
+        self.unknown = {self.choices[0].path}
+        self.set_env({"DISK_SPACE_FREE_KB": "3000"})
+        with self.assertRaises(CliError) as raised:
+            self.check(minimum_kb={"db": 4096})
+        self.assertIn("needs about 4.0M", str(raised.exception))
+        self.set_env({"DISK_SPACE_FREE_KB": "5000"})
+        self.assertIn("warning: couldn't estimate the disk space db's entry needs; counting the "
+                      "size of its replaced volumes instead.", self.check(minimum_kb={"db": 4096}))
+
+    def test_an_entry_with_neither_an_estimate_nor_a_minimum_still_checks_the_others(self):
+        # A second service's entry, whose size can't be told, and with no volume replaced.
+        app = next(s for s in self.inst.services if s.name == "app")
+        other = dataclasses.replace(self.choices[0], service=app, path=Path("/f/app.tar"))
+        self.choices.append(other)
+        self.unknown = {other.path}
+        self.set_env({"DISK_SPACE_FREE_KB": "3000"})
+        with self.assertRaises(CliError) as raised:
+            self.check(minimum_kb={"db": 4096})
+        self.assertIn("needs about 4.0M", str(raised.exception))
+        self.set_env({"DISK_SPACE_FREE_KB": "5000"})
+        self.assertIn("warning: couldn't estimate the disk space app's entry needs; not counted.",
+                      self.check(minimum_kb={"db": 4096}))
+
+
 class FromDirectoryTest(InitializeTest):
     def test_the_launchers_resolved_directory_is_used(self):
         folder = self.root / "elsewhere"
@@ -204,7 +291,8 @@ class InitializeCommandTest(InitializeTest):
                 status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
                 self.assertEqual(status, 1)
                 self.assertIn(f"{existing} already exists", err)
-                self.assertIn("pihx kz destroy", err)
+                self.assertIn("--replace", err)
+                self.assertNotIn("destroy", err)
                 self.assertEqual(self.up_calls(), [])
 
     def test_an_external_volume_is_not_refused(self):
@@ -326,6 +414,41 @@ class InitializeCommandTest(InitializeTest):
         self.assertIn("couldn't list Docker's volumes", err)
         self.assertEqual(self.removed_volumes(), [])
         self.assertEqual(self.up_calls(), [])
+
+    def test_plain_initialize_still_refuses_before_checks(self):
+        # M1: without --replace, an existing volume is refused before any check, hook or pull.
+        self.existing_volumes = {"kz_db-data"}
+        with mock.patch.object(initialize, "check_entries") as check_entries, \
+                mock.patch("builtins.input") as typed:
+            status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("kz_db-data already exists", err)
+        check_entries.assert_not_called()
+        typed.assert_not_called()
+        self.assertEqual(self.up_calls(), [])
+
+    def test_plain_initialize_clears_a_marker_on_success(self):
+        # Finishing what an initialize --replace left: its volumes are gone, so no --replace.
+        # The dump's restore runs db, which mounts db-data: every volume the marker records.
+        write(self.tools / "services" / "db" / "restore" / "dump.yaml", "services:\n  db: {}\n")
+        marker = write(self.home / "kz" / ".initialize-incomplete",
+                       "archive=none\ntime=2026-12-01T00:00:00Z\nvolumes=kz_db-data\n"
+                       "source=--from /x\n")
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 0, err)
+        self.assertFalse(marker.exists())
+
+    def test_plain_initialize_refuses_a_marker_whose_volumes_it_does_not_restore(self):
+        write(self.tools / "services" / "db" / "restore" / "dump.yaml", "services:\n  db: {}\n")
+        marker = write(self.home / "kz" / ".initialize-incomplete",
+                       "archive=none\ntime=2026-12-01T00:00:00Z\nvolumes=kz_app-data,kz_db-data\n"
+                       "source=--from /x\n")
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("kz_app-data", err)
+        self.assertEqual(self.up_calls(), [])
+        self.assertFalse(any(c[:2] == ["volume", "create"] for c in self.docker_calls))
+        self.assertTrue(marker.exists())
 
     def test_an_empty_directory_is_an_error(self):
         (self.home / "empty").mkdir()
@@ -481,14 +604,70 @@ class SeedPullTest(InitializeTest):
 
     def test_pull_is_parsed_only_with_from_image(self):
         self.assertEqual(initialize._parse_args("kz", ["--from-image", "s", "--pull"]),
-                         ("--from-image", "s", True))
+                         initialize.InitArgs("--from-image", "s", pull=True))
         self.assertEqual(initialize._parse_args("kz", ["--pull", "--from-image=s"]),
-                         ("--from-image", "s", True))
+                         initialize.InitArgs("--from-image", "s", pull=True))
         self.assertEqual(initialize._parse_args("kz", ["--from-image", "s"]),
-                         ("--from-image", "s", False))
+                         initialize.InitArgs("--from-image", "s"))
         with self.assertRaises(CliError) as raised:
             initialize._parse_args("kz", ["--from", "d", "--pull"])
         self.assertIn("--pull is for --from-image", str(raised.exception))
+
+
+class ParseArgsTest(unittest.TestCase):
+    def parse(self, *args, archive_to=None):
+        env = {"PIHX_TO": archive_to} if archive_to else {}
+        with mock.patch.dict(os.environ, env):
+            if not archive_to:
+                os.environ.pop("PIHX_TO", None)
+            return initialize._parse_args("kz", list(args))
+
+    def refused(self, *args):
+        with self.assertRaises(CliError) as raised:
+            self.parse(*args, archive_to="/x")
+        self.assertEqual(raised.exception.status, 2)
+
+    def test_replace_alone_archives_to_the_default_place(self):
+        parsed = self.parse("--from", "d", "--replace")
+        self.assertTrue(parsed.replace)
+        self.assertFalse(parsed.no_archive)
+        self.assertIsNone(parsed.archive_to)
+
+    def test_replace_without_archiving(self):
+        self.assertTrue(self.parse("--from", "d", "--replace", "--no-archive").no_archive)
+
+    def test_archive_to_is_the_launchers_resolved_path(self):
+        for argv in (["--archive-to=/x"], ["--archive-to", "/x"]):
+            with self.subTest(argv=argv):
+                parsed = self.parse("--from", "d", "--replace", *argv, archive_to="/abs/x")
+                self.assertEqual(parsed.archive_to, "/abs/x")
+        self.assertEqual(self.parse("--from", "d", "--replace", "--archive-to=/x",
+                                    archive_to="/x").archive_to, "/x")
+
+    def test_archive_to_needs_the_launcher(self):
+        with self.assertRaises(CliError) as raised:
+            self.parse("--from", "d", "--replace", "--archive-to=/x")
+        self.assertIn("bin/pihx", str(raised.exception))
+
+    def test_replace_with_an_image(self):
+        parsed = self.parse("--from-image", "i", "--pull", "--replace")
+        self.assertEqual((parsed.option, parsed.pull, parsed.replace), ("--from-image", True, True))
+
+    def test_options_that_make_no_sense_are_refused(self):
+        self.refused("--from", "d", "--archive-to=/x")
+        self.refused("--from", "d", "--no-archive")
+        self.refused("--from", "d", "--replace", "--archive-to=/x", "--no-archive")
+        self.refused("--from", "d", "--force")
+        self.refused("--from", "d", "--replace", "--archive-to")
+
+    def test_a_source_with_a_newline_is_refused_with_a_plain_error(self):
+        # The marker is one key=value per line: a newline would split the source.
+        for option in ("--from", "--from-image"):
+            for argv in ([option, "a\nvolumes="], [f"{option}=a\nb"]):
+                with self.subTest(argv=argv):
+                    with self.assertRaises(CliError) as raised:
+                        self.parse(*argv, "--replace")
+                    self.assertIn("newline", str(raised.exception))
 
 
 # InitializeCommandTest's own tests run there, not again here.

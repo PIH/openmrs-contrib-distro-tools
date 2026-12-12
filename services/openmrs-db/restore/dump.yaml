@@ -3,6 +3,24 @@
 
 services:
   openmrs-db:
+    # A failed import should stop, not restart into a half-initialized data directory.
+    restart: "no"
+    # The import isn't written to binary logs (on by default from MySQL 8): no replica or
+    # point-in-time recovery could use them, and they would double the disk the import needs and
+    # slow it. A bare --skip-log-bin, only while initialize runs: the next start logs again. It
+    # comes after any --log-bin the instance sets (the flags are in name order), so it wins.
+    # Nor does the import need InnoDB's crash safety (a failed one is removed and run again), which
+    # on MySQL 8.4's defaults has it write each page many times over: zldmu's 37G import wrote 2.65 TB
+    # in its first 51 minutes. So, also only while initialize runs: a 2G redo log, so pages aren't
+    # flushed early to make room in 8.4's 100M one (loose-: servers without the option, 5.6 and
+    # MariaDB, ignore it); no doublewrite buffer, which writes every page twice; and the log flushed
+    # once a second, not at every commit (each of the dump's INSERTs). These override the instance's
+    # own settings of the same options.
+    environment:
+      OPENMRS_DB_OPT_skip_log_bin: ""
+      OPENMRS_DB_OPT_loose_innodb_redo_log_capacity: "2147483648"
+      OPENMRS_DB_OPT_innodb_doublewrite: "OFF"
+      OPENMRS_DB_OPT_innodb_flush_log_at_trx_commit: "2"
     volumes:
       # Long syntax: a missing source fails, instead of Docker creating an empty directory.
       - type: bind
@@ -11,3 +29,15 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # Then hands the routines and triggers the import made to the instance's account, so OpenMRS can
+      # replace them on MySQL 8 (the script says why). "zz-" sorts it after the dump.
+      - type: bind
+        source: ${PIHX_TOOLS}/services/openmrs-db/restore/hand-routines-to-account.sh
+        target: /docker-entrypoint-initdb.d/zz-hand-routines-to-account.sh
+        read_only: true
+      # And counts the rows of every table, so the first queries are planned on real counts (the
+      # script says why).
+      - type: bind
+        source: ${PIHX_TOOLS}/services/openmrs-db/restore/analyze-tables.sh
+        target: /docker-entrypoint-initdb.d/zz-zz-analyze-tables.sh
+        read_only: true

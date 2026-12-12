@@ -513,3 +513,45 @@ class ComposeCommandTest(LifecycleTest):
                 self.assertEqual(status, 2)
                 self.assertIn("usage: pihx kz compose", err)
                 self.assertEqual(calls, [])
+
+
+class IncompleteInitializeTest(LifecycleTest):
+    """With the marker present, nothing reaches Compose or docker."""
+
+    def setUp(self):
+        super().setUp()
+        instance.write_incomplete_marker(self.inst(), "/a/kz.replaced-1")
+
+    def assert_refused(self, status, err, command):
+        self.assertEqual(status, 1)
+        self.assertIn(f"so {command} would start it on missing or empty data", err)
+        self.assertEqual(self.compose_calls, [])
+        self.assertEqual(self.config_calls, [])
+        self.assertEqual(self.docker_calls, [])
+
+    def test_start_is_refused(self):
+        status, _, err = self.run_pihx("kz", "start")
+        self.assert_refused(status, err, "start")
+
+    def test_update_is_refused(self):
+        status, _, err = self.run_pihx("kz", "update")
+        self.assert_refused(status, err, "update")
+
+    def test_run_service_is_refused(self):
+        status, _, err = self.run_pihx("kz", "run-service", "app", "x")
+        self.assert_refused(status, err, "run-service")
+
+    def test__start_is_refused(self):
+        self.set_env({lifecycle.LOCK_HELD: "kz"})
+        with lock.hold(self.inst(), 0, command="x"):
+            status, _, err = self.run_pihx("kz", "_start")
+        self.assert_refused(status, err, "start")
+
+    def test_restart_is_refused(self):
+        status, _, err = self.run_pihx("kz", "restart")
+        self.assert_refused(status, err, "restart")
+
+    def test_removing_the_marker_lifts_it(self):
+        instance.clear_incomplete_marker(self.inst())
+        status, _, err = self.run_pihx("kz", "start")
+        self.assertEqual(status, 0, err)

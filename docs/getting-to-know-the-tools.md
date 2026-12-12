@@ -136,8 +136,8 @@ diff ~/before.txt ~/after.txt       # no differences (but openmrs.log's size, ab
 pihx t2 start && pihx t2 wait       # "the database has tables"
 ```
 
-`initialize` runs only on an instance that has never started, refuses if its volumes already
-exist, and if anything fails removes only what it created ([Initializing an instance](restore.md)).
+`initialize` is for an instance that has never started: it refuses if its volumes already
+exist (unless given `--replace`), and if anything fails removes only what it created ([Initializing an instance](restore.md)).
 
 t1 was stopped first because both instances publish the same ports (8080, 3306). To run two at
 once, give the second its own at `create`: `OPENMRS_HTTP_PORT=8081 OPENMRS_DB_PORT=3307`.

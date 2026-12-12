@@ -267,3 +267,14 @@ RESTORED_TREE="${FIXTURE_TREE/.\/openmrs-runtime.properties/./openmrs-runtime.pr
     assert_output --partial 'error: openmrs: restore/prepare failed'
     assert_equal "$(volumes)" ""
 }
+
+@test "a dump MySQL rejects fails initialize, and leaves no volumes" {
+    create openmrs-db,openmrs
+    echo 'THIS IS NOT SQL;' > run/openmrs-db.sql
+    initialize --from run
+    assert_failure
+    assert_output --partial 'initialize failed'
+    refute_output --partial "Initialized $NAME"
+    assert_equal "$(volumes)" ""
+    assert_equal "$(containers)" ""
+}

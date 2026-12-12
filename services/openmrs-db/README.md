@@ -42,8 +42,10 @@ manifest's `capture-env` says):
 
 Defaults live in the tools directory, so one can't be dropped by deleting a line from an instance's file;
 set it to the value you want instead. Binary logging, e.g. for a CDC tool such as Debezium, is left
-at the server's default: off on MySQL 5.6 and MariaDB, on (30-day expiry) on MySQL 8+. To turn it on
-for 5.6, in `openmrs-db.env`:
+at the server's default: off on MySQL 5.6 and MariaDB, on (30-day expiry) on MySQL 8+. Either way,
+a dump that `initialize` imports isn't logged: the restore runs the server with `--skip-log-bin`,
+and the next start logs again ([From MySQL 5.6 to 8.4](../../docs/restore.md#from-mysql-56-to-84)).
+To turn it on for 5.6, in `openmrs-db.env`:
 
 ```bash
 OPENMRS_DB_OPT_log_bin='mysql-bin'
@@ -55,6 +57,32 @@ OPENMRS_DB_OPT_expire_logs_days='10'            # MySQL 8+ / MariaDB 10.6+: binl
 To turn it off again, run [`purge-binlogs`](../../docs/utilities.md) first, then remove those lines
 (or, on MySQL 8+, add `OPENMRS_DB_OPT_skip_log_bin=''`) and run `pihx <name> start`: once binary
 logging is off, the server can't delete the binlogs it already has.
+
+## MySQL 8.4
+
+To run on MySQL 8.4, add the lines of [`mysql-8.4.env`](mysql-8.4.env) to the instance's `openmrs-db.env`
+with `OPENMRS_DB_IMAGE_TAG=8.4` (the default stays `5.6`). It is the one copy of the 8.4 option set:
+the tests and the Puppet module take it from there. Why each option:
+
+- `character_set_server`, `collation_server`: `utf8mb3` and `utf8mb3_general_ci`, which is what 5.6's
+  `utf8` and `utf8_general_ci` are. 8.4's own default is `utf8mb4`, which would mix with OpenMRS's `utf8mb3` data in joins and temporary tables.
+- `sql_mode`: 8.4's default adds `ONLY_FULL_GROUP_BY`, which 5.6 does not have, so queries that ran there could fail. The set is 8.4's default (`STRICT_TRANS_TABLES`, `NO_ZERO_IN_DATE`, `NO_ZERO_DATE`,
+  `ERROR_FOR_DIVISION_BY_ZERO`, `NO_ENGINE_SUBSTITUTION`) without `ONLY_FULL_GROUP_BY`. It is stricter than
+  the `mysql:5.6` image's default (`NO_ENGINE_SUBSTITUTION` only): strict mode stays on deliberately, and
+  legacy data that breaks it is for [`openmrs-utils check-mysql-upgrade`](../../docs/utilities.md#the-utilities) to find and fix.
+- `optimizer_search_depth`: `0`, so the optimizer chooses how far to search for a join order. With the
+  default (62) it tries nearly every order, and 8.4 turns subqueries into joins that 5.6 ran separately,
+  so a report joining 30-odd tables spent minutes or more choosing a plan before reading a row. On a copy of
+  Mirebalais, one report took 410 s with the default and under a second with `0`. endTB's 8.4 upgrade
+  found the same.
+
+Not set: `mysql_native_password` (not loaded in 8.4; accounts use `caching_sha2_password`, which the
+8.4 client and current connectors support), and `restrict_fk_on_non_standard_key` (not needed by any test so far, so it isn't added unless one shows it is).
+
+Binary logging stays at 8.4's default: on, with a 30-day expiry. `binlog_expire_logs_seconds` replaces
+`expire_logs_days`, which 8.4 no longer has; set `OPENMRS_DB_OPT_binlog_expire_logs_seconds` per
+instance to change that server's expiry. [`mysql-accounts.sh`](scripts/mysql-accounts.sh) needs no change on 8.4:
+it creates accounts with `CREATE USER ... IDENTIFIED BY`, which uses the server's default plugin.
 
 ## MySQL accounts
 
@@ -143,5 +171,10 @@ by its owner only (a database's errors can quote rows).
 `initialize` restores the database from the entries `openmrs-db.sql[.gz|.7z|.zip]`,
 `openmrs-db.percona*` or `openmrs-db.datadir/` ([Initializing an instance](../../docs/restore.md)).
 After a physical restore the source's accounts are reset to the instance's.
+`pihx <name> openmrs-db restore-progress`, in a second terminal while `initialize` runs, prints every
+30 seconds how far it has got: how much of a dump MySQL has read (like `pv`; of the compressed file
+for a `.sql.gz`) and about how long is left, or how much of a Percona backup has been extracted and
+then copied into `db-data`; once that is done, whether openmrs-db is running (`initialize` finishes
+with the server itself). It reads only offsets and sizes, never the data.
 `pihx <name> summary` prints the database's sections, from the running container or, with the
 instance stopped, from its volume.

@@ -1,6 +1,7 @@
 """destroy, with Docker and Compose faked: two typed confirmations, a full backup before anything is
 deleted, and nothing deleted whenever it stops short."""
 
+import io
 import json
 import stat
 import subprocess
@@ -544,3 +545,41 @@ class DestroyTest(LifecycleTest):
         self.assertEqual(status, 0, err)
         self.assertEqual(prompts, ["Type the instance's name (kz) to stop it (no archive is made): ",
                                    "Type delete to delete kz's volumes and directory for good: "])
+
+    # --- the graceful stop ------------------------------------------------------------------------
+
+    def graceful(self, stop_result):
+        inst = self.inst()
+
+        def fake_run(compose_self, *a, **kwargs):
+            self.compose_calls.append(a)
+            return stop_result if "stop" in a else done()
+        with mock.patch.object(compose.Compose, "run", fake_run), \
+                mock.patch.object(archive.subprocess, "run", self.docker):
+            destroy.graceful_stop(inst, compose.Compose(inst))
+
+    def test_graceful_stop_stops_with_a_timeout_first(self):
+        self.graceful(done())
+        self.assertEqual(self.compose_calls[0], ("--profile", "*", "stop", "-t", "300"))
+        self.assertEqual(len(self.compose_calls), 2)
+        self.assertIn("down", self.compose_calls[1])
+
+    def test_graceful_stop_succeeds_when_there_are_no_containers(self):
+        """compose stop exits 0 with nothing to stop; if it fails anyway, destroy's stop after it
+        still removes whatever there is."""
+        self.docker.containers = []
+        for result in (done(), done(returncode=1)):
+            self.compose_calls.clear()
+            self.graceful(result)
+            self.assertEqual(self.compose_calls[0], ("--profile", "*", "stop", "-t", "300"))
+            self.assertIn("down", self.compose_calls[1])
+
+    def test_graceful_stop_warns_when_compose_stop_fails(self):
+        self.docker.containers = []
+        with mock.patch("sys.stderr", new=io.StringIO()) as err:
+            self.graceful(done(returncode=1))
+        self.assertIn("graceful stop of kz failed", err.getvalue())
+        # Compose printed its error already; it isn't captured, so there is nothing to quote.
+        self.assertNotIn("()", err.getvalue())
+        self.assertIn("Compose's error is above", err.getvalue())
+        self.assertIn("down", self.compose_calls[1])

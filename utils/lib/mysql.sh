@@ -13,7 +13,7 @@
 DB_CONTAINER=
 DB_HOST=
 DB_PORT=3306
-DB_CLIENT_IMAGE=mysql:5.6
+DB_CLIENT_IMAGE=$MYSQL_CLIENT_IMAGE
 DB_USER=root
 
 # Takes <arg> if it's one of the options above; returns 1 if not.

@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,9 +26,12 @@ from pihx import images as images_module
 from pihx import volumes as volumes_module
 from pihx import services as services_module
 from pihx.commands import CliError
+from pihx.commands import archive as archive_module
+from pihx.commands import replace as replace_module
 from pihx.commands.instance_cmds import tools_dir
 
-USAGE = "usage: pihx <instance> initialize --from <dir> | --from-image <image> [--pull]"
+USAGE = ("usage: pihx <instance> initialize --from <dir> | --from-image <image> [--pull] "
+         "[--replace [--archive-to=<dir> | --no-archive]]")
 # What an archive is mounted as, archive.<ext>, so the extractor knows it (utils/lib/in-container/
 # extract.sh); tgz is extracted as tar.gz.
 ARCHIVE_EXTENSIONS = ("7z", "zip", "tar.gz", "tgz", "tar")
@@ -35,6 +39,9 @@ ARCHIVE_EXTENSIONS = ("7z", "zip", "tar.gz", "tgz", "tar")
 SEED_DIR = "/seed"
 VARIABLE = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)")
 DEFAULT_TIMEOUT = 3600
+# How a restore's own script marks a line of a service's log for initialize to print: the rest of
+# the log is kept, not printed (Restore.report).
+RESTORE_MESSAGE = "pihx-restore: "
 
 
 def note(message):
@@ -174,15 +181,51 @@ def _entries(folder):
     return found
 
 
+@dataclasses.dataclass
+class InitArgs:
+    """What initialize's command line asks for. pull is True with --pull (only --from-image takes
+    it). replace is --replace, which fills the volumes of an instance that already has them; with it,
+    archive_to is the directory the launcher resolved for --archive-to (None: the default place) and
+    no_archive is --no-archive."""
+    option: str
+    value: str
+    pull: bool = False
+    replace: bool = False
+    archive_to: str = None
+    no_archive: bool = False
+
+
 def _parse_args(name, args):
-    """(option, value, pull): pull is True with --pull, which only --from-image takes."""
+    """The InitArgs for initialize's arguments. --archive-to's directory is the host's, which the
+    launcher resolves, mounts and passes as PIHX_TO (as for archive --to)."""
     sources = []
     pull = False
+    replace = False
+    no_archive = False
+    archive_to = None
     i = 0
     while i < len(args):
         arg = args[i]
         if arg == "--pull":
             pull = True
+            i += 1
+            continue
+        if arg == "--replace":
+            replace = True
+            i += 1
+            continue
+        if arg == "--no-archive":
+            no_archive = True
+            i += 1
+            continue
+        if arg == "--archive-to":
+            if i + 1 >= len(args):
+                raise CliError(f"--archive-to needs a value ({USAGE})", status=2)
+            archive_to = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--archive-to="):
+            archive_to = arg.split("=", 1)[1]
             i += 1
             continue
         for option in ("--from", "--from-image"):
@@ -200,9 +243,23 @@ def _parse_args(name, args):
         i += 1
     if len(sources) != 1 or not sources[0][1]:
         raise CliError(USAGE.replace("<instance>", name), status=2)
+    if "\n" in sources[0][1]:
+        # The marker keeps the source on one line.
+        raise CliError(f"{sources[0][0]}: the value can't contain a newline", status=2)
     if pull and sources[0][0] != "--from-image":
         raise CliError(f"--pull is for --from-image ({USAGE})", status=2)
-    return (*sources[0], pull)
+    if (archive_to is not None or no_archive) and not replace:
+        raise CliError(f"--archive-to and --no-archive are for --replace ({USAGE})", status=2)
+    if archive_to is not None and no_archive:
+        raise CliError(f"--archive-to and --no-archive can't be used together ({USAGE})", status=2)
+    if archive_to is not None:
+        if not archive_to:
+            raise CliError(f"--archive-to needs a value ({USAGE})", status=2)
+        archive_to = os.environ.get("PIHX_TO")
+        if not archive_to:
+            raise CliError("--archive-to: run pihx through bin/pihx, which mounts the directory")
+    return InitArgs(*sources[0], pull=pull, replace=replace, archive_to=archive_to,
+                    no_archive=no_archive)
 
 
 # --- docker ---------------------------------------------------------------------------------------
@@ -223,10 +280,10 @@ def list_volumes(env, *filters):
 
 
 def tool_images(inst):
-    """The images utils/lib/images.sh names (ALPINE_IMAGE, P7ZIP_IMAGE, PERCONA_IMAGE, ...), which
-    the overlays run their tools in."""
+    """The images utils/lib/images.sh names (ALPINE_IMAGE, P7ZIP_IMAGE, PERCONA_IMAGE_84, ...: *_IMAGE,
+    or *_IMAGE_<digits> for a version of a tool), which the overlays run their tools in."""
     text = (inst.tools / "utils" / "lib" / "images.sh").read_text()
-    return dict(re.findall(r"^([A-Z][A-Z0-9_]*_IMAGE)=(\S+)", text, re.MULTILINE))
+    return dict(re.findall(r"^([A-Z][A-Z0-9_]*_IMAGE(?:_[0-9]+)?)=(\S+)", text, re.MULTILINE))
 
 
 def _bind(path, target):
@@ -289,12 +346,33 @@ def _is_dir_entry(choice):
 _human = volumes_module.human
 
 
-def check_space(env, images, choices):
+def check_space(env, images, choices, minimum_kb=None, freed_kb=0, archive_kb=0):
     """Refuses, before any volume exists, if Docker's volumes clearly haven't room (as
     utils/lib/disk-space.sh: needs plus 10%; SKIP_DISK_SPACE_CHECK=true skips it,
-    DISK_SPACE_FREE_KB replaces the free space, for tests)."""
+    DISK_SPACE_FREE_KB replaces the free space, for tests).
+
+    With --replace, <minimum_kb> is {service: the measured size of its replaced volumes}: each
+    service needs at least that, since the old data is a better guide than the entry's estimate (a
+    gzip's size wraps at 4 GiB; an imported database outgrows its dump), and an entry that can't
+    be estimated no longer skips the check for the others. The removal frees <freed_kb>; the
+    archive, <archive_kb> (0 without one), is always taken to share Docker's disk, since two
+    filesystems can't be told apart reliably (btrfs subvolumes, ZFS datasets of one pool). That
+    may refuse when the archive is on another disk; it never passes when it shouldn't."""
     what = "restoring the instance's volumes"
     sizes = [_size_kb(env, images, c) for c in choices]
+    if minimum_kb is not None:
+        for i, choice in enumerate(choices):
+            minimum = minimum_kb.get(choice.service.name)
+            if sizes[i] is None:
+                if minimum is None:
+                    instead = "not counted"
+                else:
+                    instead = "counting the size of its replaced volumes instead"
+                note(f"warning: couldn't estimate the disk space {choice.service.name}'s entry "
+                     f"needs; {instead}.")
+                sizes[i] = minimum or 0
+            elif minimum is not None:
+                sizes[i] = max(sizes[i], minimum)
     if any(s is None for s in sizes):
         note(f"warning: couldn't estimate the disk space {what} needs; not checked.")
         return
@@ -314,12 +392,25 @@ def check_space(env, images, choices):
         note("warning: couldn't measure the free space on Docker's volumes; not checked.")
         return
     free = int(free)
-    if free < needed + needed // 10:
+    if minimum_kb is None:
+        if free < needed + needed // 10:
+            raise CliError(f"not enough disk space on Docker's volumes: {what} needs about "
+                           f"{_human(needed)} (plus 10%), and {_human(free)} is free. Free up "
+                           "space, or set SKIP_DISK_SPACE_CHECK=true to go ahead anyway.")
+        note(f"Disk space: {what} needs about {_human(needed)}; {_human(free)} free on Docker's "
+             "volumes.")
+        return
+    available = free + freed_kb - archive_kb
+    counted = (f"{_human(free)} free now, plus {_human(freed_kb)} the replaced volumes free"
+               + (f", less {_human(archive_kb)} for their archive, assumed to be on Docker's "
+                  "disk" if archive_kb else ""))
+    if available < needed + needed // 10:
         raise CliError(f"not enough disk space on Docker's volumes: {what} needs about "
-                       f"{_human(needed)} (plus 10%), and {_human(free)} is free. Free up space, "
-                       "or set SKIP_DISK_SPACE_CHECK=true to go ahead anyway.")
-    note(f"Disk space: {what} needs about {_human(needed)}; {_human(free)} free on Docker's "
-         "volumes.")
+                       f"{_human(needed)} (plus 10%), and {_human(max(available, 0))} will be "
+                       f"free ({counted}). Free up space, or set SKIP_DISK_SPACE_CHECK=true to "
+                       "go ahead anyway. Nothing was changed.")
+    note(f"Disk space: {what} needs about {_human(needed)}; {_human(available)} will be free on "
+         f"Docker's volumes ({counted}).")
 
 
 # --- the restore ----------------------------------------------------------------------------------
@@ -343,6 +434,24 @@ class Restore:
                     self.extra[name] = os.environ[name]
         self.data = {o: services_module.read_overlay(o) for o in self.overlays}
         self.compose = self._compose()
+        # With --replace, what plan_restore finds: the ReplaceSet; the replaced volumes' sizes
+        # ({volume: KiB}) and each service's least need from them; the env files as the checks
+        # saw them; and the image each replaced volume was last used with.
+        self.rset = None
+        self.replaced_kb = {}
+        self.minimum_kb = {}
+        self.env_snapshot = None
+        self.replaced_images = {}
+
+    def check_disk_space(self, archive_kb=0):
+        """check_space for this run. With --replace, each service needs at least what its replaced
+        volumes hold, their removal frees that, and an archive of <archive_kb> not yet written is
+        taken from what is free."""
+        if self.rset is None:
+            check_space(self.env(), self.images, self.choices)
+            return
+        check_space(self.env(), self.images, self.choices, minimum_kb=self.minimum_kb,
+                    freed_kb=sum(self.replaced_kb.values()), archive_kb=archive_kb)
 
     def _compose(self):
         return compose_module.Compose(self.inst, extra_files=self.overlays, extra_env=self.extra)
@@ -356,13 +465,30 @@ class Restore:
     def project_volumes(self):
         return list_volumes(self.env(), f"label=com.docker.compose.project={self.inst.name}")
 
+    def model(self):
+        """The instance's resolved compose model (all profiles), without the overlays: they may
+        need values only a restore/prepare hook gives, which runs later."""
+        return json.loads(self.base.run("--profile", "*", "config", "--format", "json",
+                                        stdout=subprocess.PIPE, text=True).stdout or "{}")
+
+    @staticmethod
+    def own_mounts(config, svc):
+        """The named-volume mounts (as the model <config> gives them, overrides included) of the
+        containers <svc>'s own compose.yaml defines."""
+        own = services_module.parse_yaml(svc.compose_file.read_text()).get("services") or {}
+        mounts = []
+        for container in own:
+            for volume in (config.get("services", {}).get(container) or {}).get("volumes", []):
+                if volume.get("type") == "volume" and volume.get("source"):
+                    mounts.append(volume)
+        return mounts
+
     def volumes_to_be_new(self):
         """The volumes of every service of the instance that declares a restore: those its own
         containers mount and those its overlays mount or declare. Of the external volumes, only
         the instance's own (<instance>_<volume>, as its services declare them): another (e.g. a
         backups volume an override shares) isn't the instance's, so it's left out."""
-        config = json.loads(self.base.run("--profile", "*", "config", "--format", "json",
-                                          stdout=subprocess.PIPE, text=True).stdout or "{}")
+        config = self.model()
         top = config.get("volumes") or {}
 
         def name_of(volume):
@@ -376,11 +502,8 @@ class Restore:
         for svc in self.inst.services:
             if not svc.manifest.restore:
                 continue
-            own = services_module.parse_yaml(svc.compose_file.read_text()).get("services") or {}
-            for container in own:
-                for volume in (config.get("services", {}).get(container) or {}).get("volumes", []):
-                    if volume.get("type") == "volume" and volume.get("source"):
-                        names.add(name_of(volume["source"]))
+            for volume in self.own_mounts(config, svc):
+                names.add(name_of(volume["source"]))
             for overlay in svc.restore_overlays():
                 declared, mounted = services_module.overlay_volumes(
                     services_module.read_overlay(overlay))
@@ -392,10 +515,10 @@ class Restore:
         existing = list_volumes(self.env())
         for volume in self.volumes_to_be_new():
             if volume in existing:
-                raise CliError(f"{volume} already exists -- initialize only runs against a "
-                               "brand-new instance with no existing data. Run "
-                               f"'pihx {self.inst.name} destroy' first if you really want to "
-                               "start over.")
+                raise CliError(f"{volume} already exists -- initialize fills a new instance's "
+                               "volumes. To replace the volumes of the services in the source, "
+                               "archiving them first, run it again with --replace (see "
+                               "'pihx help').")
 
     # --- hooks: services/<svc>/restore/prepare and finish, run in pihx's container ---------------
 
@@ -475,7 +598,18 @@ class Restore:
             if wait.returncode != 0:
                 raise CliError(f"{svc} didn't become healthy; its log is in "
                                f"{self.save_log(svc, cid)}")
+            self.report(svc, self.save_log(svc, cid))
         self.compose.run("down")
+
+    def report(self, svc, path):
+        """After <svc> became healthy: prints what the restore's own scripts said in its log (their
+        lines that start with RESTORE_MESSAGE, e.g. hand-routines-to-account.sh's), and where the
+        whole log is kept. Only those lines: the rest is the database's, whose messages can quote
+        rows."""
+        for line in path.read_text().splitlines():
+            if line.startswith(RESTORE_MESSAGE):
+                print(f"{svc}: {line[len(RESTORE_MESSAGE):]}", file=sys.stderr)
+        print(f"{svc}'s log of the restore is in {path}", file=sys.stderr)
 
     def save_log(self, svc, cid):
         """Writes container <cid>'s whole log to initialize-<svc>.log in the instance directory,
@@ -510,21 +644,84 @@ def _leftovers(volumes):
     return text
 
 
-def restore_folder(inst, folder, label=None):
-    """Restores <inst>'s services from the entries in <dir> (named <label> in messages). The
-    caller holds the instance lock."""
+def refuse_unrestored(restore):
+    """With the marker of an initialize --replace that removed volumes and didn't restore them,
+    refuses a run whose restore doesn't write every one of them, before anything is created: it
+    would create the others empty (volumes.ensure makes every missing volume), clear the marker,
+    and the next start would run on them. A marker an older pihx wrote doesn't say which volumes
+    it removed, so no source can be shown to restore them all: it is refused too, and removing it
+    (after checking) is the way on."""
+    marker = instance_module.read_incomplete_marker(restore.inst)
+    if marker is None:
+        return
+    if marker.volumes is None:
+        raise CliError(f"{marker.path} doesn't say which volumes the initialize --replace that "
+                       "left it removed (an older pihx wrote it), so initialize can't tell whether "
+                       "this source restores them all. Check that it does, remove the file, and "
+                       "run this again. Nothing was changed.")
+    missing = sorted(set(marker.volumes) - replace_module.written_volumes(restore))
+    if missing:
+        raise CliError(f"{marker.path} records that an earlier initialize --replace removed "
+                       f"{', '.join(marker.volumes)}, and this source doesn't restore "
+                       f"{', '.join(missing)}, which it would create empty. Restore from a source "
+                       "with an entry for each of them. Nothing was changed.")
+
+
+def plan_restore(inst, folder, label=None, replacing=None):
+    """Chooses the entries in <dir> (named <label> in messages) and checks everything that can be
+    checked before anything changes; returns the Restore. Without --replace (<replacing> None), a
+    volume the restore would fill that exists already is refused first, before any check, hook
+    or pull. With it (<replacing>, the replace.Options), the volumes it replaces are found and
+    checked instead (Restore.rset), and so is what else must hold before they go: no other
+    container uses them, the room for the restore (and the archive), the images, and the files
+    Compose reads, snapshotted. Either way, a marker an earlier --replace left must record only
+    volumes this run restores (refuse_unrestored)."""
     choices = choose(inst, folder, _entries(folder), label)
     if not choices:
         raise CliError(f"{label or folder} holds nothing to restore for {inst.name}")
     for choice in choices:
         note(f"{choice.service.name}: {choice.entry}")
+    # With --replace, the files Compose reads as the run began: before the Restore reads the env
+    # files, and before the sizing, the prepare hooks and the pulls, which can take minutes. The
+    # overlays the run uses (Restore.overlays) are known once the entries are chosen.
+    snapshot = None
+    if replacing is not None:
+        snapshot = replace_module.snapshot_env(inst, [o for c in choices for o in c.overlays()])
     restore = Restore(inst, choices)
-    restore.refuse_existing_volumes()
+    restore.env_snapshot = snapshot
+    if replacing is None:
+        restore.refuse_existing_volumes()
+    else:
+        restore.rset = replace_module.replace_set(restore, list_volumes(restore.env()))
+        replace_module.check_in_use(inst, restore.env(),
+                                    restore.rset.replace + restore.rset.staging)
+    refuse_unrestored(restore)
     check_entries(restore.env(), restore.images, choices)
-    check_space(restore.env(), restore.images, choices)
+    if replacing is None:
+        check_space(restore.env(), restore.images, choices)
+    else:
+        restore.replaced_kb = replace_module.replaced_sizes(restore, restore.rset)
+        restore.minimum_kb = replace_module.space_minimums(restore, restore.rset,
+                                                           restore.replaced_kb)
+        # The archive isn't written yet: what it holds, uncompressed, is the most it can take.
+        archive_kb = 0 if replacing.no_archive else sum(restore.replaced_kb.values())
+        restore.check_disk_space(archive_kb=archive_kb)
     restore.prepare()
-    # Before anything is created: a failed listing stops here, so cleanup never takes another
-    # service's volumes (e.g. petl-data) for new ones.
+    if replacing is not None:
+        replace_module.check_images(restore)
+        # Before the stop removes the containers that used them.
+        restore.replaced_images = replace_module.last_images(inst, restore.env(),
+                                                             restore.rset.replace)
+    return restore
+
+
+def execute_restore(inst, restore):
+    """Fills the volumes as <restore> plans: creates them, runs the overlays, then the finish
+    hooks. On failure (or an interrupt) it removes what it made, and puts the env files back."""
+    # Taken here, after any --replace removal, not in the plan: the replaced volumes, made again by
+    # this run, then count as new, so a failure cleans them up too (M6). And before anything is
+    # created: a failed listing stops here, so cleanup never takes another service's volumes (e.g.
+    # petl-data) for new ones.
     before = restore.project_volumes()
     env_files = {p: p.read_bytes() for p in inst.dir.glob("*.env")}
     # An overlay may run one of this repo's images (e.g. backup-tools): here, or built, before anything
@@ -580,6 +777,47 @@ def restore_folder(inst, folder, label=None):
                        "removed.") from None
 
 
+def restore_folder(inst, folder, label=None, replace=None):
+    """Restores <inst>'s services from the entries in <dir> (named <label> in messages); with
+    <replace> (replace.Options, for --replace), in place of the volumes they have. The caller holds
+    the instance lock. Returns the message for a replace's success, or None."""
+    if replace is not None:
+        replace_module.refuse_archive_in_source(replace, folder)
+        replace = dataclasses.replace(replace, folder=str(folder))
+    restore = plan_restore(inst, folder, label, replace)
+    rset = restore.rset
+    if rset is None or not (rset.replace or rset.staging):
+        if rset is not None:
+            # Plain initialize only gets here on an instance with no restore volumes, which is
+            # never running. --replace can, and the restore ends with a `down` of the project.
+            if archive_module.running_containers(inst, restore.base):
+                raise CliError(f"--replace: nothing to replace, but {inst.name} is running, and "
+                               f"the restore would stop it: stop it first ('pihx {inst.name} "
+                               "stop'), then run this again. Nothing was changed.")
+            note(f"--replace: nothing to replace (none of the volumes the source fills exists); "
+                 f"initializing {inst.name} as usual.")
+        execute_restore(inst, restore)
+        # One a --replace left is done with: refuse_unrestored found every volume it records
+        # among those this run restores.
+        instance_module.clear_incomplete_marker(inst)
+        return None
+    archive = replace_module.run(inst, restore, rset, replace)
+    try:
+        replace_module.check_env_unchanged(inst, restore.env_snapshot, "before the restore",
+                                           outcome="Nothing was restored.")
+        execute_restore(inst, restore)
+    except BaseException as e:
+        text = replace_module.after_removal(inst, rset, archive)
+        if not isinstance(e, Exception):
+            note(text)
+            raise
+        raise CliError(f"{e} {text}") from None
+    instance_module.clear_incomplete_marker(inst)
+    if not rset.replace:
+        return None
+    return replace_module.success(inst, rset, archive)
+
+
 # --- seed images ----------------------------------------------------------------------------------
 
 def _pull_seed(image, env, pull):
@@ -627,14 +865,18 @@ class SeedError(CliError):
     say what such a seed probably is)."""
 
 
-def restore_image(inst, image, pull=False):
+def restore_image(inst, image, pull=False, replace=None):
     """Restores <inst>'s services from <image>'s /seed directory, copied into a temporary directory,
-    pulling it first if it isn't here, or with <pull>. The caller holds the instance lock."""
+    pulling it first if it isn't here, or with <pull>; with <replace> (replace.Options), in place of
+    the volumes they have, its prompts asked while the copy exists, so it is removed however they
+    end. The caller holds the instance lock. Returns what restore_folder does."""
     env = compose_module.Compose(inst).environment()
     pulled = _pull_seed(image, env, pull)
     folder = _copy_seed(inst, image, env)
+    if replace is not None:
+        replace = dataclasses.replace(replace, seed_image=image)
     try:
-        restore_folder(inst, folder, label=f"{image}:{SEED_DIR}")
+        message = restore_folder(inst, folder, label=f"{image}:{SEED_DIR}", replace=replace)
     except EntryError as e:
         held = ", ".join(sorted(os.listdir(folder))) or "nothing"
         raise SeedError(f"{image} isn't a seed this version restores: its {SEED_DIR} holds "
@@ -645,15 +887,36 @@ def restore_image(inst, image, pull=False):
     # locally, and maybe in no registry).
     if pulled and _docker(env, "image", "rm", image).returncode == 0:
         note(f"Removed {image}, pulled for this command")
+    return message
+
+
+def _interrupted(signum, frame):
+    raise KeyboardInterrupt
+
+
+# A hangup (an SSH session dropped) or a TERM: turned into an interrupt, so the cleanup of a failed
+# restore runs. A KILL can't be caught; the marker of a --replace is there for that.
+CAUGHT_SIGNALS = (signal.SIGHUP, signal.SIGTERM)
 
 
 def cmd_initialize(name, args):
-    option, value, pull = _parse_args(name, args)
+    parsed = _parse_args(name, args)
+    option, value, pull = parsed.option, parsed.value, parsed.pull
+    replace = None
+    if parsed.replace:
+        replace = replace_module.Options(archive_to=parsed.archive_to,
+                                         no_archive=parsed.no_archive)
     inst = instance_module.open(instance_module.home(), name, tools=tools_dir())
-    with lock.hold(inst, lock.wait_seconds(), command="initialize"):
-        if option == "--from":
-            restore_folder(inst, from_folder(value))
-        else:
-            restore_image(inst, value, pull)
-    print(f"Initialized {name}.")
+    previous = {s: signal.signal(s, _interrupted) for s in CAUGHT_SIGNALS}
+    try:
+        with lock.hold(inst, lock.wait_seconds(), command="initialize"):
+            if option == "--from":
+                message = restore_folder(inst, from_folder(value), replace=replace)
+            else:
+                message = restore_image(inst, value, pull, replace=replace)
+    finally:
+        for s, handler in previous.items():
+            # None: a handler not set from Python, which can't be put back; the default stands in.
+            signal.signal(s, signal.SIG_DFL if handler is None else handler)
+    print(message or f"Initialized {name}.")
     return 0
