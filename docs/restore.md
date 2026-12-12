@@ -367,15 +367,22 @@ a second rather than at every commit (`innodb_flush_log_at_trx_commit=2`; the du
 override the instance's own settings of the same options, and step 8's start has the instance's own
 again.
 
-The import uses the instance's own `innodb_buffer_pool_size`. On 8.4 it matters more than on 5.6: 8.4
-has InnoDB's change buffer off by default, so once a big table's indexes no longer fit in the buffer
-pool, each index entry inserted is a random read. A synthetic import of 6 million `obs` rows took
-446 s on 5.6 and 1638 s on 8.4 with a 256M buffer pool, and 168 s and 243 s with 4G. The change
-buffer isn't turned on for the import: MySQL's tuning guide warns against it for bulk loads, and
-MariaDB removed it for corruption bugs. If an import is slow, raise the instance's buffer pool for it
-(OpenMRS isn't running yet), and set it back before step 8. With 4G, 8.4 was still 1.4 times as slow
-as 5.6: the import is CPU-bound, and 8.4's server used 1.85 times the CPU for the same rows, which
-matches published benchmarks of 8.x and which no setting removes.
+The import also turns on InnoDB's change buffer, which 8.4 has off by default (5.6 has it on, and
+9.5 turned it back on). Without it, once a big table's indexes don't fit in the buffer pool, each index
+entry inserted is a random read: a synthetic import of 6 million `obs` rows took 1638 s on 8.4 with a
+256M buffer pool, 426 s with the change buffer on, and 446 s on 5.6
+([change-buffer-on.sh](../services/openmrs-db/restore/change-buffer-on.sh)). MariaDB removed the
+change buffer as a source of hard-to-reproduce corruption, and the known corruption paths need
+buffered changes merged after a crash, a restart or an index rebuild. So the import server's stop is a
+slow shutdown, which merges them all into the indexes first
+([merge-change-buffer.sh](../services/openmrs-db/restore/merge-change-buffer.sh)): the instance starts
+with the change buffer empty and its own setting, and `initialize` prints both steps. A failed
+import is removed and run again, as before. MariaDB 11 has no change buffer; neither step runs there.
+
+The buffer pool is the instance's own `innodb_buffer_pool_size`; a bigger one still
+helps (4G: 5.6 168 s, 8.4 243 s, with or without the change buffer). 8.4 stays about 1.4
+times as slow as 5.6 even then: the import is CPU-bound, and 8.4's server used 1.85 times the CPU for
+the same rows, which matches published benchmarks of 8.x and which no setting removes.
 
 The import runs as root, and a dump taken with `--strip-definers` names no definers, so root would
 become the definer of its functions, procedures and triggers. From MySQL 8.0.16 an account without
@@ -387,7 +394,7 @@ routines and triggers from root to the instance's account
 `initialize` prints how many (`openmrs-db: Handing 192 routines and triggers of openmrs ...`).
 Other databases in the dump keep root as their definer.
 
-Last, the restore counts the rows of every table it loaded (`ANALYZE TABLE`,
+Then the restore counts the rows of every table it loaded (`ANALYZE TABLE`,
 [analyze-tables.sh](../services/openmrs-db/restore/analyze-tables.sh)), and `initialize` says so
 (`openmrs-db: Counting the rows of 241 tables ...`). InnoDB counts a loaded table's rows in the
 background, some time after the load, and the import server is stopped right after it, which drops the

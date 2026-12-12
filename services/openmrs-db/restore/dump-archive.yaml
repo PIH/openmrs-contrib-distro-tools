@@ -61,6 +61,17 @@ services:
         source: ${PIHX_TOOLS}/services/openmrs-db/restore/analyze-tables.sh
         target: /docker-entrypoint-initdb.d/zz-zz-analyze-tables.sh
         read_only: true
+      # And turns on InnoDB's change buffer for the import (before the dump: "0-" sorts first), and
+      # has the import server merge it all as it stops (last), so the instance starts with it empty
+      # (the scripts say why).
+      - type: bind
+        source: ${PIHX_TOOLS}/services/openmrs-db/restore/change-buffer-on.sh
+        target: /docker-entrypoint-initdb.d/0-change-buffer-on.sh
+        read_only: true
+      - type: bind
+        source: ${PIHX_TOOLS}/services/openmrs-db/restore/merge-change-buffer.sh
+        target: /docker-entrypoint-initdb.d/zz-zz-zz-merge-change-buffer.sh
+        read_only: true
 
 volumes:
   db-init:
