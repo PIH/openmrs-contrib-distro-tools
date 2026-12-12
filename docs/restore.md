@@ -377,6 +377,16 @@ routines and triggers from root to the instance's account
 `initialize` prints how many (`openmrs-db: Handing 192 routines and triggers of openmrs ...`).
 Other databases in the dump keep root as their definer.
 
+Last, the restore counts the rows of every table it loaded (`ANALYZE TABLE`,
+[analyze-tables.sh](../services/openmrs-db/restore/analyze-tables.sh)), and `initialize` says so
+(`openmrs-db: Counting the rows of 241 tables ...`). InnoDB counts a loaded table's rows in the
+background, some time after the load, and the import server is stopped right after it, which drops the
+counts not yet made. A table loaded near the end then keeps the count it had when empty, and the
+optimizer plans as if it had no rows: a copy of Hinche loaded this way had 0 for `visit`, and PETL
+extractions joining `visit` took minutes instead of seconds on 8.4. `ANALYZE` samples a few pages per
+index, so it takes seconds. A dhis2-db restore does the same for Postgres (`ANALYZE`), which has no
+statistics for a loaded table until it is analyzed.
+
 `test/integration/dump.bats` restores such a dump and checks that the row counts, functions, views
 and triggers match the source and that a trigger fires. It also covers a `DATETIME` holding
 `0000-00-00 00:00:00`, which 5.6 allowed and the 8.4 options (`NO_ZERO_DATE`, strict mode) don't:

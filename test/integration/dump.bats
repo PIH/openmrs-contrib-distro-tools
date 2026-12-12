@@ -311,6 +311,31 @@ EOF
     assert_output --partial replaced
 }
 
+# InnoDB counts a loaded table's rows in the background, and the entrypoint stops its import server
+# right after the load, so a table loaded last could keep the count it had when empty (a restored
+# Hinche had 0 for visit, and queries joining it took minutes). So the restore analyzes every table.
+@test "on 8.4, a restored dump's tables are analyzed, so the optimizer sees their real row counts" {
+    NAME="$(instance)"
+    create_instance_84 "$NAME" --services=openmrs-db
+    {
+        echo "CREATE TABLE encounter (id INT PRIMARY KEY);"
+        echo "CREATE TABLE visit (id INT PRIMARY KEY);"
+        for t in encounter visit; do
+            printf 'INSERT INTO %s VALUES ' "$t"; seq -s, -f '(%g)' 1 500; echo ';'
+        done
+    } > out.sql
+    run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
+    assert_success
+    assert_output --partial "openmrs-db: Counting the rows of 2 tables"
+    "$BIN/openmrs-docker" "$NAME" start >/dev/null 2>&1
+    wait_for_mysql "$NAME-openmrs-db" root openmrs
+
+    run mysql_exec "$NAME-openmrs-db" openmrs "
+        SELECT table_name, n_rows FROM mysql.innodb_table_stats
+        WHERE database_name = 'openmrs' ORDER BY table_name"
+    assert_output $'encounter\t500\nvisit\t500'
+}
+
 # 8.4 has binary logging on by default: the import itself isn't logged, the next start logs again.
 # The instance's own --log-bin (as for PETL's binlog reader) doesn't turn it on for the import.
 @test "on 8.4, initialize imports a dump without binlogs; the next start has binary logging on" {

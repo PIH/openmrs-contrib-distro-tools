@@ -29,3 +29,9 @@ case "$dump" in
     *)    "${psql[@]}" -f "$dump" ;;
 esac
 echo "Imported the dump into $POSTGRES_DB."
+# Postgres has no planner statistics for a table until it is analyzed, and autovacuum gets to the
+# loaded tables only some time after the real start: until then the first queries are planned on
+# guesses, with no idea how values are spread. ANALYZE samples each table, so it takes seconds to
+# minutes even for a large database. pg_restore's documentation recommends it after every restore.
+echo "Counting the rows of $POSTGRES_DB's tables (ANALYZE), so the first queries are planned on real counts..."
+"${psql[@]}" -c ANALYZE

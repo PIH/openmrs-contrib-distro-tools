@@ -55,6 +55,12 @@ services:
         source: ${PIHX_TOOLS}/services/openmrs-db/restore/hand-routines-to-account.sh
         target: /docker-entrypoint-initdb.d/zz-hand-routines-to-account.sh
         read_only: true
+      # And counts the rows of every table, so the first queries are planned on real counts (the
+      # script says why).
+      - type: bind
+        source: ${PIHX_TOOLS}/services/openmrs-db/restore/analyze-tables.sh
+        target: /docker-entrypoint-initdb.d/zz-zz-analyze-tables.sh
+        read_only: true
 
 volumes:
   db-init:
