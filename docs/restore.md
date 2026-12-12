@@ -363,12 +363,9 @@ removes what it made, and you run it again): the restore runs the server with a 
 (`innodb_redo_log_capacity`; 8.4's default is 100M, which makes InnoDB flush pages early to make
 room), without the doublewrite buffer (which writes every page twice), and with the log flushed once
 a second rather than at every commit (`innodb_flush_log_at_trx_commit=2`; the dump commits each
-`INSERT`). On 8.4's defaults, zldmu's 37G import wrote 2.65 TB in its first 51 minutes. It also
-turns on InnoDB's change buffer (`innodb_change_buffering=all`), which 5.6 has on and 8.4 off: without
-it, while the indexes don't fit in the buffer pool, every secondary-index entry inserted is a random
-read, and a synthetic import of 6 million `obs` rows took 3.7 times as long on 8.4 as on 5.6;
-with it on, the same time as on 5.6. These override the instance's own settings of the same options,
-and step 8's start has the instance's own again.
+`INSERT`). On 8.4's defaults, zldmu's 37G import wrote 2.65 TB in its first 51 minutes. These
+override the instance's own settings of the same options, and step 8's start has the instance's own
+again.
 
 The import runs as root, and a dump taken with `--strip-definers` names no definers, so root would
 become the definer of its functions, procedures and triggers. From MySQL 8.0.16 an account without

@@ -42,13 +42,12 @@ services:
     depends_on:
       restore-mysql-dump-archive:
         condition: service_completed_successfully
-    # Imported without binary logs or InnoDB's crash safety, and with its change buffer, as in dump.yaml.
+    # Imported without binary logs or InnoDB's crash safety, as in dump.yaml.
     environment:
       OPENMRS_DB_OPT_skip_log_bin: ""
       OPENMRS_DB_OPT_loose_innodb_redo_log_capacity: "2147483648"
       OPENMRS_DB_OPT_innodb_doublewrite: "OFF"
       OPENMRS_DB_OPT_innodb_flush_log_at_trx_commit: "2"
-      OPENMRS_DB_OPT_loose_innodb_change_buffering: "all"
     volumes:
       - db-init:/docker-entrypoint-initdb.d
       # As in dump.yaml: hands the routines and triggers the import made to the instance's account.
