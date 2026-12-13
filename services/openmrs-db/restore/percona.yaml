@@ -29,7 +29,7 @@ services:
         set -e
         ROOT=$$(sh /extract.sh "/source/$$SOURCE_NAME" /staging/raw --print-root)
         if [ ! -f "$$ROOT/xtrabackup_checkpoints" ]; then
-            echo "error: $$SOURCE_NAME isn't a Percona/xtrabackup backup (no xtrabackup_checkpoints)" >&2
+            echo "pihx-restore: error: $$SOURCE_NAME isn't a Percona/xtrabackup backup (no xtrabackup_checkpoints)" >&2
             exit 1
         fi
         mv "$$ROOT" /staging/backup
@@ -51,23 +51,24 @@ services:
       - -c
       - |
         set -e
-        # XtraBackup's own output is long; it's shown only if a step fails.
+        # XtraBackup's own output is long; it goes to the log (initialize-<container>.log) only if a
+        # step fails.
         run() { "$$@" > /tmp/xtrabackup.log 2>&1 || { cat /tmp/xtrabackup.log; exit 1; }; }
         prepared=true
         grep -q "backup_type = full-backuped" /staging/backup/xtrabackup_checkpoints && prepared=false
         if command -v innobackupex >/dev/null; then
             if ! $$prepared; then
-                echo "Preparing the backup (innobackupex --apply-log)"
+                echo "pihx-restore: Preparing the backup (innobackupex --apply-log)"
                 run innobackupex --apply-log /staging/backup
             fi
-            echo "Copying the backup into db-data (innobackupex --copy-back)"
+            echo "pihx-restore: Copying the backup into db-data (innobackupex --copy-back)"
             run innobackupex --copy-back --datadir=/var/lib/mysql /staging/backup
         else
             if ! $$prepared; then
-                echo "Preparing the backup (xtrabackup --prepare)"
+                echo "pihx-restore: Preparing the backup (xtrabackup --prepare)"
                 run xtrabackup --prepare --target-dir=/staging/backup
             fi
-            echo "Copying the backup into db-data (xtrabackup --copy-back)"
+            echo "pihx-restore: Copying the backup into db-data (xtrabackup --copy-back)"
             run xtrabackup --copy-back --target-dir=/staging/backup --datadir=/var/lib/mysql
         fi
         # 999:999 is the mysql user in the official mysql images (5.6 and 8.4).

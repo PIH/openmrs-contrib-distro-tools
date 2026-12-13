@@ -243,7 +243,9 @@ RESTORED_TREE="${FIXTURE_TREE/.\/openmrs-runtime.properties/./openmrs-runtime.pr
         --output="$BATS_TEST_TMPDIR/run/openmrs.7z" 2>/dev/null
     ARCHIVE_PASSWORD=wrong initialize --from run
     assert_failure
-    assert_output --partial 'Wrong password'
+    # 7-Zip's output goes to the failed container's log, which the error names.
+    assert_output --partial 'its log is in'
+    grep -q 'Wrong password' "$(instance_dir "$NAME")"/initialize-*.log
     assert_output --partial 'initialize failed'
     assert_equal "$(volumes)" ""
     assert_equal "$(containers)" ""

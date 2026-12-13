@@ -27,7 +27,7 @@ services:
         sh /extract.sh "/source/$$ARCHIVE_NAME" "$$STAGING"
         FILES=$$(find "$$STAGING" -type f)
         if [ -z "$$FILES" ] || [ "$$(echo "$$FILES" | wc -l)" -ne 1 ]; then
-            echo "error: $$ARCHIVE_NAME must contain exactly one dump file" >&2
+            echo "pihx-restore: error: $$ARCHIVE_NAME must contain exactly one dump file" >&2
             exit 1
         fi
         case "$$FILES" in

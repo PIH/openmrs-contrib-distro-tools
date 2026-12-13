@@ -31,16 +31,16 @@ services:
         case "$$ENTRY" in
             *.7z) sh /extract.sh "/source/$$ENTRY" "$$STAGING"
                   if [ "$$(find "$$STAGING" -type f)" != "$$STAGING/biometrics.db" ]; then
-                      echo "error: $$ENTRY must contain just biometrics.db" >&2
+                      echo "pihx-restore: error: $$ENTRY must contain just biometrics.db" >&2
                       exit 1
                   fi ;;
             *) mkdir -p "$$STAGING"
                cp "/source/$$ENTRY" "$$STAGING/biometrics.db" ;;
         esac
-        echo "biometrics: restoring $$ENTRY as biometrics.db" >&2
+        echo "pihx-restore: biometrics: restoring $$ENTRY as biometrics.db" >&2
         check=$$(sqlite3 -bail "$$STAGING/biometrics.db" "PRAGMA quick_check")
         if [ "$$check" != ok ]; then
-            echo "error: $$ENTRY fails SQLite's check: $$check" >&2
+            echo "pihx-restore: error: $$ENTRY fails SQLite's check: $$check" >&2
             exit 1
         fi
         mv "$$STAGING/biometrics.db" /target/biometrics.db

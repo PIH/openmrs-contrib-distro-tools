@@ -25,7 +25,7 @@ services:
     command:
       - |
         set -euo pipefail
-        echo "openhim: loading $$ENTRY into mongo-db" >&2
+        echo "pihx-restore: openhim: loading $$ENTRY into mongo-db" >&2
         # The password on 7z's stdin (it extracts to stdout, so stdin is free).
         case "$$ENTRY" in
             *.7z) printf '%s\n' "$${ARCHIVE_PASSWORD:-}" | 7z x -so "/source/$$ENTRY" ;;

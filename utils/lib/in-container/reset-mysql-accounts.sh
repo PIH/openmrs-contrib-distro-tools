@@ -16,6 +16,8 @@
 #
 #   MYSQL_ROOT_PASSWORD, MYSQL_PASSWORD  the new passwords (required)
 #   RESET_DB_USER, RESET_DB_NAME         the application account and its database (default: openmrs)
+#   MESSAGE_PREFIX                       put before each of its own messages (reset-accounts.yaml sets
+#                                        "pihx-restore: ", which initialize prints)
 set -euo pipefail
 source /mysql-accounts.sh
 
@@ -32,7 +34,7 @@ SOCKET=/tmp/reset-mysql-accounts.sock
 PID=$!
 # A large restored data directory can spend a long time in crash recovery first.
 until "$CLIENT" --socket="$SOCKET" -uroot -e 'SELECT 1' >/dev/null 2>&1; do
-    kill -0 "$PID" 2>/dev/null || { cat /tmp/reset-mysql-accounts.err >&2; echo "error: the server didn't start" >&2; exit 1; }
+    kill -0 "$PID" 2>/dev/null || { cat /tmp/reset-mysql-accounts.err >&2; echo "${MESSAGE_PREFIX:-}error: the server didn't start" >&2; exit 1; }
     sleep 1
 done
 sql() { "$CLIENT" --socket="$SOCKET" -uroot -N -B -e "$1"; }
@@ -45,17 +47,17 @@ ACCOUNTS=$(sql 'SELECT user, host FROM mysql.user')
 STATEMENTS="FLUSH PRIVILEGES;"
 set_password() { # <user> <host> <password>
     STATEMENTS+=" $(sql_set_password "$1" "$2" "$3" "$LEGACY")"
-    echo "Set the password of $1@$2"
+    echo "${MESSAGE_PREFIX:-}Set the password of $1@$2"
 }
 ensure_account() { # <user> <password> <privileges ON object> [WITH GRANT OPTION]
     if grep -qxF "$1"$'\t%' <<< "$ACCOUNTS"; then
         STATEMENTS+=" GRANT $3 TO $(lit "$1")@'%' ${4:-};"
     elif $LEGACY; then
         STATEMENTS+=" GRANT $3 TO $(lit "$1")@'%' IDENTIFIED BY $(lit "$2") ${4:-};"
-        echo "Created $1@%"
+        echo "${MESSAGE_PREFIX:-}Created $1@%"
     else
         STATEMENTS+=" CREATE USER $(lit "$1")@'%' IDENTIFIED BY $(lit "$2"); GRANT $3 TO $(lit "$1")@'%' ${4:-};"
-        echo "Created $1@%"
+        echo "${MESSAGE_PREFIX:-}Created $1@%"
     fi
 }
 OTHERS=() UNRESOLVED=()
@@ -71,7 +73,7 @@ while IFS= read -r line; do
     user=${line%%$'\t'*} host=${line#*$'\t'}
     if needs_resolving "$host"; then UNRESOLVED+=("$user@$host"); continue; fi
     case "$user" in
-        '') STATEMENTS+=" DROP USER ''@$(lit "$host");"; echo "Removed anonymous account ''@$host" ;;
+        '') STATEMENTS+=" DROP USER ''@$(lit "$host");"; echo "${MESSAGE_PREFIX:-}Removed anonymous account ''@$host" ;;
         root) set_password root "$host" "$MYSQL_ROOT_PASSWORD" ;;
         "$DB_USER") set_password "$DB_USER" "$host" "$MYSQL_PASSWORD" ;;
         mysql.sys|mysql.session|mysql.infoschema|mariadb.sys) ;;
@@ -83,6 +85,6 @@ ensure_account "$DB_USER" "$MYSQL_PASSWORD" "ALL PRIVILEGES ON \`${DB_NAME//\`/\
 STATEMENTS+=" FLUSH PRIVILEGES;"
 # On stdin, so the passwords aren't in the client's command line.
 "$CLIENT" --socket="$SOCKET" -uroot <<< "$STATEMENTS"
-[ ${#OTHERS[@]} -eq 0 ] || echo "Kept the other accounts (remove any this instance doesn't need): ${OTHERS[*]}"
-[ ${#UNRESOLVED[@]} -eq 0 ] || echo "Left alone, since the server doesn't resolve host names (no login can use them): ${UNRESOLVED[*]}"
+[ ${#OTHERS[@]} -eq 0 ] || echo "${MESSAGE_PREFIX:-}Kept the other accounts (remove any this instance doesn't need): ${OTHERS[*]}"
+[ ${#UNRESOLVED[@]} -eq 0 ] || echo "${MESSAGE_PREFIX:-}Left alone, since the server doesn't resolve host names (no login can use them): ${UNRESOLVED[*]}"
 kill "$PID" && wait "$PID" || true

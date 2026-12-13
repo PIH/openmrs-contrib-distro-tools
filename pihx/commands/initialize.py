@@ -40,12 +40,20 @@ SEED_DIR = "/seed"
 VARIABLE = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)")
 DEFAULT_TIMEOUT = 3600
 # How a restore's own script marks a line of a service's log for initialize to print: the rest of
-# the log is kept, not printed (Restore.report).
+# the log is kept, not printed (print_restore_message).
 RESTORE_MESSAGE = "pihx-restore: "
 
 
 def note(message):
     print(message, file=sys.stderr)
+
+
+def print_restore_message(svc, line):
+    """Prints <line> of <svc>'s log as `<svc>: <rest>` if it is a RESTORE_MESSAGE line; any other
+    line is the tool's or the database's, and only kept in the log."""
+    if line.startswith(RESTORE_MESSAGE):
+        message = line[len(RESTORE_MESSAGE):].rstrip("\n")
+        print(f"{svc}: {message}", file=sys.stderr, flush=True)
 
 
 @dataclasses.dataclass
@@ -574,9 +582,9 @@ class Restore:
             names += [n for n in (data.get("services") or {}) if n not in names]
         return names
 
-    def run(self):
-        services = self.containers()
-        self.compose.run("up", "-d", *services)
+    def sort_containers(self, services):
+        """The containers of <services>, as (one_shot, healthy) lists of (service, id): those
+        without a healthcheck run once, those with one are waited for to turn healthy."""
         one_shot, healthy = [], []
         for svc in services:
             ids = self.compose.run("ps", "-a", "-q", svc, stdout=subprocess.PIPE,
@@ -586,13 +594,35 @@ class Restore:
                                 "{{with .Config.Healthcheck}}{{index .Test 0}}{{end}}", cid)
                 (healthy if check.stdout.strip() not in ("", "NONE") else one_shot).append(
                     (svc, cid))
+        return one_shot, healthy
+
+    def end_run_once(self, svc, cid):
+        """Prints run-once container <cid>'s restore messages, waits for it to exit, and keeps its
+        log; fails, naming the log, if it exited non-zero."""
+        self.follow(svc, cid)
+        code = _docker(self.env(), "wait", cid).stdout.strip()
+        path = self.save_log(svc, cid)
+        if code != "0":
+            raise CliError(f"{svc} failed (exit {code or 'unknown'}); its log is in {path}")
+        print(f"{svc}'s log of the restore is in {path}", file=sys.stderr)
+
+    def run(self):
+        services = self.containers()
+        try:
+            self.compose.run("up", "-d", *services)
+        except compose_module.ComposeError:
+            # `up` waits for the run-once containers others depend on (an extract before a load),
+            # and fails with one: those that have exited are reported as below, so a failed one
+            # names its log, rather than the tail of every log being printed. Never one that
+            # hasn't exited: `docker wait` would wait for one never started.
+            for svc, cid in self.sort_containers(services)[0]:
+                state = _docker(self.env(), "inspect", "-f", "{{.State.Status}}", cid)
+                if state.stdout.strip() == "exited":
+                    self.end_run_once(svc, cid)
+            raise
+        one_shot, healthy = self.sort_containers(services)
         for svc, cid in one_shot:
-            code = _docker(self.env(), "wait", cid).stdout.strip()
-            logs = _docker(self.env(), "logs", cid, capture_output=False, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT)
-            sys.stderr.write(logs.stdout)
-            if code != "0":
-                raise CliError(f"{svc} failed (exit {code or 'unknown'}; its output is above)")
+            self.end_run_once(svc, cid)
         timeout = os.environ.get("PIHX_INITIALIZE_TIMEOUT") or str(DEFAULT_TIMEOUT)
         for svc, cid in healthy:
             # Its output passed on line by line as it comes (a restore can wait an hour), less its
@@ -610,14 +640,24 @@ class Restore:
             self.report(svc, self.save_log(svc, cid))
         self.compose.run("down")
 
+    def follow(self, svc, cid):
+        """While run-once container <cid> runs: prints its RESTORE_MESSAGE lines as they come (a
+        load can take hours), as report does. The rest of its log is kept, not printed (save_log):
+        a tool's output can quote rows. `docker logs -f` ends when the container stops."""
+        argv = ["docker", "logs", "-f", cid]
+        compose_module.echo(argv)
+        with subprocess.Popen(argv, env=self.env(), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace") as logs:
+            for line in logs.stdout:
+                print_restore_message(svc, line)
+
     def report(self, svc, path):
         """After <svc> became healthy: prints what the restore's own scripts said in its log (their
         lines that start with RESTORE_MESSAGE, e.g. hand-routines-to-account.sh's), and where the
         whole log is kept. Only those lines: the rest is the database's, whose messages can quote
         rows."""
         for line in path.read_text().splitlines():
-            if line.startswith(RESTORE_MESSAGE):
-                print(f"{svc}: {line[len(RESTORE_MESSAGE):]}", file=sys.stderr)
+            print_restore_message(svc, line)
         print(f"{svc}'s log of the restore is in {path}", file=sys.stderr)
 
     def save_log(self, svc, cid):
@@ -750,8 +790,8 @@ def execute_restore(inst, restore):
         restore.finish()
     except BaseException as e:
         if isinstance(e, compose_module.ComposeError):
-            # `up` failed on a container it waited for, whose output (e.g. 7z's "Wrong password")
-            # is the clue; down removes it.
+            # `up` failed, and not on a run-once container (Restore.run reports those): e.g. on one
+            # that didn't turn healthy, whose output is the clue; down removes it.
             logs = restore.compose.run("logs", "--tail=20", check=False, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, text=True)
             sys.stderr.write(logs.stdout or "")

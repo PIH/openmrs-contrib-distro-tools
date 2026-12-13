@@ -243,6 +243,9 @@ class InitializeCommandTest(InitializeTest):
         self.existing_volumes = set()
         self.failing_listings = 0
         self.hooks, self.hook_envs, self.compose_envs = {}, {}, []
+        # What `compose ps -a -q <service>` lists: none, unless a test names one.
+        self.container_ids = {}
+        self.failing_up = False
         # db's own container mounts db-data; a shared, external volume isn't the instance's.
         self.config = {"services": {"db": {"volumes": [
             {"type": "volume", "source": "db-data", "target": "/d"},
@@ -277,6 +280,10 @@ class InitializeCommandTest(InitializeTest):
             self.compose_envs.append(compose_self.environment())
             if "config" in args:
                 return done(json.dumps(self.config))
+            if "ps" in args:
+                return done(self.container_ids.get(args[-1], ""))
+            if "up" in args and self.failing_up:
+                raise compose.ComposeError()
             return done()
         with mock.patch.object(compose.Compose, "run", fake_run), \
                 mock.patch.object(initialize.subprocess, "run", self.fake_docker):
@@ -546,6 +553,84 @@ class ExternalVolumesTest(InitializeCommandTest):
         self.assertIn("couldn't create the volume kz_petl-data", err)
         self.assertEqual(self.removed_volumes(), [["kz_db-data"]])
         self.assertEqual(self.up_calls(), [])
+
+
+class RunOnceContainerTest(InitializeCommandTest):
+    """A run-once restore container (no healthcheck), load-x: only its RESTORE_MESSAGE lines are
+    printed, and its whole log is kept, as for a healthchecked one."""
+
+    LOG = "pihx-restore: Loading x\nrow 42 secret\n"
+
+    def setUp(self):
+        super().setUp()
+        self.existing_volumes = {"backups"}
+        (self.tools / "services" / "db" / "restore" / "dump.yaml").write_text(
+            "services:\n  load-x: {}\n")
+        self.container_ids = {"load-x": "cid1\n"}
+        self.exit_code = 0
+        self.followed = []
+
+    def fake_docker(self, argv, **kwargs):
+        if argv[1:2] == ["inspect"] and "{{.State.Status}}" in argv:
+            return done("exited\n")
+        if argv[1:2] == ["inspect"]:
+            return done("\n")
+        if argv[1:2] == ["wait"]:
+            return done(f"{self.exit_code}\n")
+        if argv[1:2] == ["logs"]:
+            self.docker_calls.append(argv[1:])
+            return done(self.LOG)
+        return super().fake_docker(argv, **kwargs)
+
+    def fake_popen(self, argv, **kwargs):
+        self.followed.append(argv)
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = io.StringIO(self.LOG)
+        process.returncode = 0
+        process.wait.return_value = 0
+        return process
+
+    def run_pihx(self, *argv):
+        with mock.patch.object(initialize.subprocess, "Popen", self.fake_popen):
+            return super().run_pihx(*argv)
+
+    def log(self):
+        return self.home / "kz" / "initialize-load-x.log"
+
+    def test_a_run_once_container_shows_only_its_restore_lines(self):
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.followed, [["docker", "logs", "-f", "cid1"]])
+        self.assertIn("load-x: Loading x", err)
+        self.assertNotIn("row 42 secret", err)
+
+    def test_a_run_once_container_s_log_is_kept_owner_only(self):
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.log().stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.log().read_text(), self.LOG)
+
+    def test_a_failed_run_once_container_names_its_log(self):
+        self.exit_code = 3
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("load-x failed (exit 3)", err)
+        self.assertIn("initialize-load-x.log", err)
+        self.assertNotIn("row 42 secret", err)
+        self.assertEqual(self.log().read_text(), self.LOG)
+
+    def test_a_failed_dependency_that_stops_up_names_its_log_not_compose_s_tail(self):
+        # `up` waits for a run-once container another depends on (an extract before a load), and
+        # fails with it.
+        self.failing_up, self.exit_code = True, 3
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("load-x: Loading x", err)
+        self.assertIn("load-x failed (exit 3)", err)
+        self.assertIn("initialize-load-x.log", err)
+        self.assertNotIn("row 42 secret", err)
+        self.assertEqual([c for c in self.compose_calls if "logs" in c], [])
 
 
 class SeedPullTest(InitializeTest):

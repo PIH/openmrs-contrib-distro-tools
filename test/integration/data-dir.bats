@@ -245,7 +245,9 @@ FIXTURE_TREE_EXCLUDING="./.openmrs-lib-cache
     create_instance "$NAME"
     ARCHIVE_PASSWORD=wrong run_initialize "$NAME" --from "$(from_folder openmrs-db.sql dump.sql openmrs.7z data.7z)"
     assert_failure
-    assert_output --partial 'Wrong password'
+    # 7-Zip's output goes to the failed container's log, which the error names.
+    assert_output --partial 'its log is in'
+    grep -q 'Wrong password' "$(instance_dir "$NAME")"/initialize-*.log
     assert_equal "$(docker ps -aq --filter "name=^$NAME")" ""
 }
 
