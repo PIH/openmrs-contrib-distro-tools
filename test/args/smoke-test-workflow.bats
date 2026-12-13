@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # execute-pihemr-smoke-tests.yml's db_image_tag input: it defaults to 5.6, reaches the Create instance step as
-# OPENMRS_DB_IMAGE_TAG, and for an 8.4, 8.4.x or 8.4-<variant> tag the db-options step adds the lines of services/openmrs-db/mysql-8.4.env to
+# OPENMRS_DB_IMAGE_TAG, and for an 8.4, 8.4.x or 8.4-<variant> tag the db-options step adds the option lines of utils/lib/mysql/8.4.options, prefixed OPENMRS_DB_OPT_, to
 # $GITHUB_ENV (so the create step captures them), without the workflow holding the values itself.
 
 load ../helpers
@@ -40,11 +40,12 @@ db_options() { # <tag>
     assert_output '1G'
 }
 
-@test "an 8.4 tag adds every OPENMRS_DB_OPT_ line of mysql-8.4.env to GITHUB_ENV" {
+@test "an 8.4 tag adds every option of 8.4.options to GITHUB_ENV, prefixed OPENMRS_DB_OPT_" {
     db_options 8.4
     assert_success
     run cat "$BATS_TEST_TMPDIR/github-env"
-    assert_output "$(grep '^OPENMRS_DB_OPT_' "$REPO_ROOT/services/openmrs-db/mysql-8.4.env")"
+    assert_output "$(sed -n 's/^[a-z]/OPENMRS_DB_OPT_&/p' "$REPO_ROOT/utils/lib/mysql/8.4.options")"
+    assert_line "OPENMRS_DB_OPT_character_set_server=utf8mb3"
 }
 
 @test "5.6 adds nothing" {
@@ -63,14 +64,14 @@ db_options() { # <tag>
     db_options 8.4.3
     assert_success
     run cat "$BATS_TEST_TMPDIR/github-env"
-    assert_output "$(grep '^OPENMRS_DB_OPT_' "$REPO_ROOT/services/openmrs-db/mysql-8.4.env")"
+    assert_output "$(sed -n 's/^[a-z]/OPENMRS_DB_OPT_&/p' "$REPO_ROOT/utils/lib/mysql/8.4.options")"
 }
 
 @test "an 8.4 variant tag (8.4-oracle) adds the same lines" {
     db_options 8.4-oracle
     assert_success
     run cat "$BATS_TEST_TMPDIR/github-env"
-    assert_output "$(grep '^OPENMRS_DB_OPT_' "$REPO_ROOT/services/openmrs-db/mysql-8.4.env")"
+    assert_output "$(sed -n 's/^[a-z]/OPENMRS_DB_OPT_&/p' "$REPO_ROOT/utils/lib/mysql/8.4.options")"
 }
 
 @test "another 8.x tag adds nothing: only 8.4 has a tested option set" {

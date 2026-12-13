@@ -319,7 +319,7 @@ Otherwise, in order:
    up with `openmrs-utils backup-openmrs-data-directory --volume=<name>_openmrs-data
    --output=run/openmrs.tar.gz`, but then `--replace` replaces `openmrs-data` as well.
 4. **Keep a copy of the instance's `openmrs-db.env`** (e.g. `openmrs-db.env.5.6`), then set the 8.4
-   tag and the lines of `services/openmrs-db/mysql-8.4.env` in it
+   tag and the 8.4 options in it
    ([README](../services/openmrs-db/README.md#mysql-84)). If the move is abandoned, the copy is what
    goes back with the 5.6 data: the archived volume, or with `--no-archive`, step 3's backup or dump.
 5. **`pihx <name> initialize --from run --replace`**, in `tmux` or `screen`. It lists the volumes it

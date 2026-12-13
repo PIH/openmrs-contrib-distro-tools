@@ -1,3 +1,6 @@
+    local name
+    name="$(instance)"
+    [ -n "$(mysql_84_options)" ] || fail "utils/lib/mysql/8.4.options holds no options"
 #!/usr/bin/env bats
 # openmrs-db's server options come from OPENMRS_DB_OPT_* variables (its defaults and openmrs-db.env);
 # binary logging is one such option, and purge-binlogs lets the server clean up before it's turned
@@ -137,14 +140,15 @@ binlog_files() { # <instance>
     wait_for_mysql "$name-openmrs-db" root openmrs
 }
 
-# The MySQL 8.4 option set is data, in services/openmrs-db/mysql-8.4.env, so this test, the README and
-# Puppet use one copy. Appending it to an instance's openmrs-db.env is the documented way to use it.
+# The MySQL 8.4 option set is data, in utils/lib/mysql/8.4.options, so this test, the README and
+# Puppet's tests use one copy. Appending its lines, prefixed, to an instance's openmrs-db.env is the
+# documented way to use it (mysql_84_options).
 @test "an 8.4 instance with the documented options runs utf8mb3 and the 5.6-compatible sql_mode" {
-    local name set_file="$REPO_ROOT/services/openmrs-db/mysql-8.4.env"
+    local name
     name="$(instance)"
-    [ -f "$set_file" ] || fail "$set_file does not exist"
+    [ -n "$(mysql_84_options)" ] || fail "utils/lib/mysql/8.4.options holds no options"
     create_instance "$name" --services=openmrs-db
-    cat "$set_file" >> "$(env_file_of "$name" openmrs-db)"
+    mysql_84_options >> "$(env_file_of "$name" openmrs-db)"
     set_env_value "$name" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
     start_db "$name"
     run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@version LIKE "8.4%", @@character_set_server, @@collation_server, @@sql_mode'

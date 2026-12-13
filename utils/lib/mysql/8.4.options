@@ -1,8 +1,11 @@
 # Server options for MySQL 8.4 that keep its character set, GROUP BY behaviour and query planning
-# compatible with our 5.6 databases (its sql_mode is stricter than 5.6's). Append these lines to an
-# instance's openmrs-db.env together with OPENMRS_DB_IMAGE_TAG=8.4. Why each: see "MySQL 8.4" in
-# README.md. Not read by pihx itself: env.defaults stays at 5.6.
-OPENMRS_DB_OPT_character_set_server=utf8mb3
-OPENMRS_DB_OPT_collation_server=utf8mb3_general_ci
-OPENMRS_DB_OPT_sql_mode=STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
-OPENMRS_DB_OPT_optimizer_search_depth=0
+# compatible with 5.6 databases (8.4's sql_mode is stricter than 5.6's). One option per line, as
+# <option>=<value>, for any MySQL service: a service adds its own prefix, e.g. for openmrs-db
+#   sed -n 's/^[a-z]/OPENMRS_DB_OPT_&/p' utils/lib/mysql/8.4.options >> openmrs-db.env
+# (option lines start with a lowercase letter; comments and blank lines are left out). Why each:
+# see "MySQL 8.4" in services/openmrs-db/README.md. Not read by pihx itself: a service's defaults
+# stay at 5.6.
+character_set_server=utf8mb3
+collation_server=utf8mb3_general_ci
+sql_mode=STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
+optimizer_search_depth=0

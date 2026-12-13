@@ -60,9 +60,16 @@ logging is off, the server can't delete the binlogs it already has.
 
 ## MySQL 8.4
 
-To run on MySQL 8.4, add the lines of [`mysql-8.4.env`](mysql-8.4.env) to the instance's `openmrs-db.env`
-with `OPENMRS_DB_IMAGE_TAG=8.4` (the default stays `5.6`). It is the one copy of the 8.4 option set:
-the tests and the Puppet module take it from there. Why each option:
+To run on MySQL 8.4, set `OPENMRS_DB_IMAGE_TAG=8.4` in the instance's `openmrs-db.env` (the default
+stays `5.6`) and add the options in [`utils/lib/mysql/8.4.options`](../../utils/lib/mysql/8.4.options),
+prefixed `OPENMRS_DB_OPT_`:
+
+```sh
+sed -n 's/^[a-z]/OPENMRS_DB_OPT_&/p' tools/utils/lib/mysql/8.4.options >> openmrs-db.env
+```
+
+That file is the one copy of the 8.4 option set, for any MySQL service: the tests take it from there,
+and Puppet's tests check its own copies against it. Why each option:
 
 - `character_set_server`, `collation_server`: `utf8mb3` and `utf8mb3_general_ci`, which is what 5.6's
   `utf8` and `utf8_general_ci` are. 8.4's own default is `utf8mb4`, which would mix with OpenMRS's `utf8mb3` data in joins and temporary tables.
