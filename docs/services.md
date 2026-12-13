@@ -319,7 +319,7 @@ and, for what is the service's, a few inputs its compose file or wrappers give:
 |---|---|---|
 | `8.4.options` | the MySQL 8.4 option set, one `<option>=<value>` per line | its prefix, when an instance adds them (`sed -n 's/^[a-z]/<PREFIX>&/p'`) |
 | `server-entrypoint.sh` | the server container's entrypoint: `<prefix><option>` variables become server flags; a backslash password is refused on a mysql image's first setup | `MYSQL_OPT_PREFIX`, `MYSQL_PASSWORD_VAR`, `MYSQL_ROOT_PASSWORD_VAR` (the variable names its messages cite) |
-| `ensure-accounts.sh`, `accounts.sh` | the accounts container: declared accounts made and kept in place | `MYSQL_ACCOUNT_PREFIX`, `DB_HOST`, the two `_VAR` names |
+| `ensure-accounts.sh`, `accounts.sh` | the accounts container: declared accounts made and kept in place | `MYSQL_ACCOUNT_PREFIX`, `DB_HOST`, `MYSQL_USER` (its own account, which can't be declared: without it only `root` is reserved), the two `_VAR` names |
 | `import/*.sh` | mounted into `/docker-entrypoint-initdb.d` around a dump: change buffer on, routines handed to `MYSQL_USER`, tables analyzed, change buffer merged ([Restore](restore.md#from-mysql-56-to-84)) | the mount targets' sort prefixes (`0-`, `zz-`, `zz-zz-`, `zz-zz-zz-`) |
 | `backup-dump.sh` | the nightly dump into `<name>.sql.7z` | its `scripts/backup.sh`, which sets `DB_HOST`, `BACKUP_NAME` and the rest and runs it from `/opt/backup-mysql` (its `with-backups.yaml` mounts the toolkit there) |
 | `percona-restore-check.sh` | refuses a Percona backup of another MySQL version, prints the XtraBackup image | its `restore/prepare` |

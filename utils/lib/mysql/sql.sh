@@ -6,7 +6,7 @@
 # Usage: sql.sh --service=<svc> --volume=<data volume> --database=<db> --opt-prefix=<prefix>
 #            --password-var=<VAR> -- [<the user's arguments>]
 #   --password-var  the service's variable for its own account's password, which a hint names
-#   MYSQL_ROOT_PASSWORD  root's password
+#   MYSQL_ROOT_PASSWORD  root's password (may be empty)
 # The user's arguments, as `pihx <instance> <svc> sql` takes them:
 #   (none)              a mysql prompt, at a terminal
 #   -e '<statements>'   e.g. a query or an update
@@ -44,7 +44,6 @@ done
 for v in service volume database opt_prefix password_var; do
     [ -n "${!v}" ] || die "--${v//_/-} is required"
 done
-: "${MYSQL_ROOT_PASSWORD:?}"
 
 usage="usage: pihx $PIHX_INSTANCE $service sql [-e '<statements>' | < script.sql]"
 statements=""
@@ -130,7 +129,7 @@ client_args=(-uroot)
 charset_var="${opt_prefix}character_set_server"
 [ -z "${!charset_var:-}" ] ||
     client_args+=("--default-character-set=${!charset_var}")
-export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
+export MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-}"
 # Its process id is kept in the container, so an interrupted run can end it (below).
 client='echo $$ > /tmp/pihx-sql.pid; client=$(command -v mysql || command -v mariadb); exec "$client" "$@"'
 

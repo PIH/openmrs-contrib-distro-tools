@@ -13,6 +13,6 @@ PERCONA_IMAGE=partnersinhealth/percona-0.1-4
 PERCONA_IMAGE_84=percona/percona-xtrabackup:8.4
 # The client (mysql, mysqldump) the utils/ scripts run for a server they reach with --host, unless
 # --client-image says otherwise. 8.4 talks to 5.6 through 8.4 servers. Not MariaDB: Oracle's mysqldump 8.x fails on it
-# without --column-statistics=0 (see services/openmrs-db/scripts/backup.sh), so for a MariaDB server
+# without --column-statistics=0 (see utils/lib/mysql/backup-dump.sh), so for a MariaDB server
 # give --client-image a MariaDB (or 5.6) client.
 MYSQL_CLIENT_IMAGE=mysql:8.4
