@@ -242,3 +242,78 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     run docker volume ls -q --filter "name=^${NAME}_mysqlsh-staging\$"
     assert_output ''
 }
+
+# --- failure, extra databases, progress ------------------------------------------------------------
+
+# util.loadDump loads a data file cut short (a copy stopped part way) as far as it goes and reports
+# success, so the loader reads every data file before the load and refuses the dump. initialize then
+# fails, removes what it made, and prints none of the dump's rows.
+@test "a load that fails part way fails initialize, removes what it made, and prints no row data" {
+    local chunk
+    mysqlsh_dump "$SRC_DB" dump
+    cp -r dump bad
+    # The largest data file: a table's last one can be an empty zstd frame.
+    chunk=$(ls -S bad/*.zst | head -1)
+    truncate -s $(( $(stat -c %s "$chunk") / 2 )) "$chunk"
+
+    restore_mysqlsh bad create_instance_84
+    assert_failure
+    assert_output --partial 'load-mysqlsh-dump: error: a data file of the dump is cut short or damaged'
+    assert_output --partial 'initialize-load-mysqlsh-dump.log'
+    refute_output --partial 'INSERT'
+    refute_output --partial 'Duplicate entry'
+    refute_output --partial 'Data too long'
+    assert_no_leftovers "$NAME"
+}
+
+# The [rows] of fingerprint file <file> for database <db>.
+database_rows() { # <file> <db>
+    fingerprint_section "$1" rows | grep "^$2\."
+}
+
+# Every schema in the dump is loaded, as the .sql entry restores openmrs and
+# OPENMRS_DB_BACKUP_EXTRA_DATABASES.
+@test "extra databases in the dump are restored too" {
+    local src
+    src="$(res src84)"
+    start_source_db "$src" mysql:8.4
+    mysql_exec "$src" openmrs "
+        CREATE DATABASE bahmni_reports;
+        CREATE TABLE bahmni_reports.report (id INT PRIMARY KEY, name VARCHAR(20));
+        INSERT INTO bahmni_reports.report VALUES (1, 'a'), (2, 'b'), (3, 'c');"
+    fingerprint_source "$src" before.txt
+    mysqlsh_dump "$src" dump openmrs bahmni_reports
+
+    restore_mysqlsh dump create_instance_84
+    assert_success
+    fingerprint_instance after.txt
+    run database_rows before.txt bahmni_reports
+    assert_output "$(database_rows after.txt bahmni_reports)"
+    assert_output --partial 'bahmni_reports.report 3'
+    run database_rows before.txt openmrs
+    assert_output "$(database_rows after.txt openmrs)"
+}
+
+# Containers under the overlay's names stand in for the restore's (a real load would have to last
+# long enough to be watched, which a test can't count on): the extract's, then the server's, with
+# some data in its /var/lib/mysql, and the loader's, with the dump's @.done.json in its staging.
+@test "restore-progress names the MySQL Shell load while it runs" {
+    NAME="$(instance)"
+    create_instance "$NAME" --services=openmrs-db
+    mkdir -p staging/dump
+    printf '{\n    "end": "2026-12-13 10:00:00",\n    "dataBytes": 1610612736,\n    "tableDataBytes": {}\n}\n' \
+        > staging/dump/@.done.json
+
+    docker run -d --name "$NAME-extract-mysqlsh-dump" -v "$PWD/staging:/staging:ro" "$ALPINE_IMAGE" \
+        sleep 600 >/dev/null
+    run timeout 10 "$BIN/openmrs-docker" "$NAME" openmrs-db restore-progress 2
+    assert_line --regexp 'extracting the MySQL Shell dump: [0-9]+M so far$'
+    docker rm -f "$NAME-extract-mysqlsh-dump" >/dev/null
+
+    docker run -d --name "$NAME-openmrs-db" "$ALPINE_IMAGE" \
+        sh -c 'mkdir -p /var/lib/mysql && head -c 52428800 /dev/zero > /var/lib/mysql/ibdata1 && exec sleep 600' >/dev/null
+    docker run -d --name "$NAME-load-mysqlsh-dump" -v "$PWD/staging:/staging:ro" "$ALPINE_IMAGE" \
+        sleep 600 >/dev/null
+    run timeout 10 "$BIN/openmrs-docker" "$NAME" openmrs-db restore-progress 2
+    assert_line --regexp 'MySQL Shell load: db-data [0-9]+M of about 1\.5G of data$'
+}

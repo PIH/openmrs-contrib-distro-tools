@@ -11,4 +11,6 @@
 #     about how long is left at the rate of the last <seconds of rate> (default 300): an import
 #     slows as its tables grow, so the rate since the start would say too little
 #   a Percona backup: how much has been extracted, then how much of it is copied into db-data
+#   a MySQL Shell dump: how much has been extracted, then how big db-data is while it loads, beside
+#     the size of the dump's rows
 exec sh "$PIHX_TOOLS/utils/lib/mysql/restore-progress.sh" --service=openmrs-db -- "$@"
