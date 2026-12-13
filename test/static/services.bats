@@ -492,6 +492,7 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
     assert_line "$REPO_ROOT/services/openmrs-db/scripts:/opt/backup-services/openmrs-db:true"
     assert_line "$REPO_ROOT/services/openmrs/scripts:/opt/backup-services/openmrs:true"
     assert_line "$REPO_ROOT/utils/lib/in-container:/opt/backup-lib:true"
+    assert_line "$REPO_ROOT/utils/lib/mysql:/opt/backup-mysql:true"
     # Without them, the backups container gets none of their values or scripts.
     run instance_compose "$dir" backups -- config --format json
     assert_success
@@ -504,9 +505,9 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
 }
 
 @test "every backup script caps 7z's threads, so it fits the backups container's memory limit on a host with many CPUs" {
-    run grep -n '7z a ' "$REPO_ROOT"/services/*/scripts/backup.sh
+    run grep -n '7z a ' "$REPO_ROOT"/services/*/scripts/backup.sh "$REPO_ROOT"/utils/lib/mysql/backup-dump.sh
     assert_success
-    run bash -c "grep -n '7z a ' '$REPO_ROOT'/services/*/scripts/backup.sh | grep -v -e ' -mmt2 '"
+    run bash -c "grep -n '7z a ' '$REPO_ROOT'/services/*/scripts/backup.sh '$REPO_ROOT'/utils/lib/mysql/backup-dump.sh | grep -v -e ' -mmt2 '"
     assert_output ""
 }
 

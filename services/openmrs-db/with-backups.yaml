@@ -10,3 +10,4 @@ services:
     volumes:
       - ${PIHX_TOOLS}/services/openmrs-db/scripts:/opt/backup-services/openmrs-db:ro
       - ${PIHX_TOOLS}/utils/lib/in-container:/opt/backup-lib:ro
+      - ${PIHX_TOOLS}/utils/lib/mysql:/opt/backup-mysql:ro
