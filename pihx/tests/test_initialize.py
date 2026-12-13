@@ -555,9 +555,9 @@ class ExternalVolumesTest(InitializeCommandTest):
         self.assertEqual(self.up_calls(), [])
 
 
-class RunOnceContainerTest(InitializeCommandTest):
-    """A run-once restore container (no healthcheck), load-x: only its RESTORE_MESSAGE lines are
-    printed, and its whole log is kept, as for a healthchecked one."""
+class RunOnceFakes:
+    """Fakes for a restore with a run-once container (no healthcheck), load-x, whose log holds a
+    restore line and a row."""
 
     LOG = "pihx-restore: Loading x\nrow 42 secret\n"
 
@@ -598,6 +598,11 @@ class RunOnceContainerTest(InitializeCommandTest):
     def log(self):
         return self.home / "kz" / "initialize-load-x.log"
 
+
+class RunOnceContainerTest(RunOnceFakes, InitializeCommandTest):
+    """A run-once restore container: only its RESTORE_MESSAGE lines are printed, and its whole log
+    is kept, as for a healthchecked one."""
+
     def test_a_run_once_container_shows_only_its_restore_lines(self):
         status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
         self.assertEqual(status, 0, err)
@@ -631,6 +636,65 @@ class RunOnceContainerTest(InitializeCommandTest):
         self.assertIn("initialize-load-x.log", err)
         self.assertNotIn("row 42 secret", err)
         self.assertEqual([c for c in self.compose_calls if "logs" in c], [])
+
+
+class FailedRestoreLogsTest(RunOnceFakes, InitializeCommandTest):
+    """When a restore fails, every restore container that started keeps its log before `down`
+    removes it: db (healthchecked) is the server a run-once loader, load-x, runs against."""
+
+    DB_LOG = "db: out of memory\nrow 7 secret\n"
+
+    def setUp(self):
+        super().setUp()
+        (self.tools / "services" / "db" / "restore" / "dump.yaml").write_text(
+            "services:\n  db: {}\n  load-x: {}\n")
+        self.container_ids = {"db": "cid2\n", "load-x": "cid1\n"}
+        self.db_state = "exited"
+
+    def fake_docker(self, argv, **kwargs):
+        if argv[1:2] == ["inspect"] and argv[-1] == "cid2":
+            if "{{.State.Status}}" in argv:
+                return done(f"{self.db_state}\n")
+            return done("CMD-SHELL\n")
+        if argv[1:2] == ["logs"] and argv[-1] == "cid2":
+            self.docker_calls.append(argv[1:])
+            self.down_before_db_log = any("down" in c for c in self.compose_calls)
+            return done(self.DB_LOG)
+        return super().fake_docker(argv, **kwargs)
+
+    def db_log(self):
+        return self.home / "kz" / "initialize-db.log"
+
+    def test_a_failed_load_keeps_the_server_s_log(self):
+        self.exit_code = 1
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("load-x failed (exit 1)", err)
+        self.assertIn("initialize-db.log", err)
+        self.assertNotIn("row 7 secret", err)
+        self.assertEqual(self.db_log().read_text(), self.DB_LOG)
+        self.assertEqual(self.db_log().stat().st_mode & 0o777, 0o600)
+        # Kept before `down` removes the containers.
+        self.assertFalse(self.down_before_db_log)
+        self.assertTrue(any("down" in c for c in self.compose_calls))
+
+    def test_a_failed_up_keeps_every_started_container_s_log_and_prints_none(self):
+        self.failing_up = True
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("initialize-db.log", err)
+        self.assertIn("initialize-load-x.log", err)
+        self.assertNotIn("row 7 secret", err)
+        self.assertNotIn("row 42 secret", err)
+        self.assertEqual(self.db_log().read_text(), self.DB_LOG)
+        self.assertEqual([c for c in self.compose_calls if "logs" in c], [])
+
+    def test_a_container_never_started_has_no_log_kept(self):
+        self.failing_up, self.db_state = True, "created"
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertFalse(self.db_log().exists())
+        self.assertNotIn("initialize-db.log", err)
 
 
 class SeedPullTest(InitializeTest):

@@ -459,6 +459,8 @@ class Restore:
         self.minimum_kb = {}
         self.env_snapshot = None
         self.replaced_images = {}
+        # The containers whose log save_log has kept, by id.
+        self.kept_logs = set()
 
     def check_disk_space(self, archive_kb=0):
         """check_space for this run. With --replace, each service needs at least what its replaced
@@ -609,6 +611,19 @@ class Restore:
     def run(self):
         services = self.containers()
         try:
+            self.run_containers(services)
+        except Exception:
+            # The cleanup that follows removes the containers: first keep the logs of those not
+            # kept yet, e.g. the database's when the load that ran against it failed (a server
+            # that died under the load is the likely cause, and only its log says so).
+            self.keep_other_logs(services)
+            raise
+        self.compose.run("down")
+
+    def run_containers(self, services):
+        """Starts <services>, follows the run-once ones to their end and waits for the others to
+        turn healthy, keeping each one's log; fails on the first that doesn't."""
+        try:
             self.compose.run("up", "-d", *services)
         except compose_module.ComposeError:
             # `up` waits for the run-once containers others depend on (an extract before a load),
@@ -616,8 +631,7 @@ class Restore:
             # names its log, rather than the tail of every log being printed. Never one that
             # hasn't exited: `docker wait` would wait for one never started.
             for svc, cid in self.sort_containers(services)[0]:
-                state = _docker(self.env(), "inspect", "-f", "{{.State.Status}}", cid)
-                if state.stdout.strip() == "exited":
+                if self.state(cid) == "exited":
                     self.end_run_once(svc, cid)
             raise
         one_shot, healthy = self.sort_containers(services)
@@ -638,7 +652,24 @@ class Restore:
                 raise CliError(f"{svc} didn't become healthy; its log is in "
                                f"{self.save_log(svc, cid)}")
             self.report(svc, self.save_log(svc, cid))
-        self.compose.run("down")
+
+    def state(self, cid):
+        """Container <cid>'s state: created, running, exited, ..."""
+        return _docker(self.env(), "inspect", "-f", "{{.State.Status}}", cid).stdout.strip()
+
+    def keep_other_logs(self, services):
+        """After a failure: keeps the log of each container of <services> that started and whose
+        log isn't kept yet, and says where it is. Never fails: the run's own error is the one to
+        report."""
+        try:
+            one_shot, healthy = self.sort_containers(services)
+            for svc, cid in one_shot + healthy:
+                if cid in self.kept_logs or self.state(cid) in ("", "created"):
+                    continue
+                print(f"{svc}'s log of the restore is in {self.save_log(svc, cid)}",
+                      file=sys.stderr)
+        except (CliError, compose_module.ComposeError, OSError) as e:
+            note(f"warning: couldn't keep every restore container's log: {e}")
 
     def follow(self, svc, cid):
         """While run-once container <cid> runs: prints its RESTORE_MESSAGE lines as they come (a
@@ -670,6 +701,7 @@ class Restore:
         path.touch(mode=0o600)
         path.chmod(0o600)
         path.write_text(logs.stdout or "")
+        self.kept_logs.add(cid)
         return path
 
     def remove_volumes(self, names):
@@ -789,13 +821,8 @@ def execute_restore(inst, restore):
                  "them with 'docker volume rm'.")
         restore.finish()
     except BaseException as e:
-        if isinstance(e, compose_module.ComposeError):
-            # `up` failed, and not on a run-once container (Restore.run reports those): e.g. on one
-            # that didn't turn healthy, whose output is the clue; down removes it.
-            logs = restore.compose.run("logs", "--tail=20", check=False, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, text=True)
-            sys.stderr.write(logs.stdout or "")
-        # Compose's 10 s, not a service's own stop_grace_period (openmrs-db's restore gives its
+        # Restore.run has kept each restore container's log and said where (a database's output
+        # can quote rows, so none is printed here). Compose's 10 s, not a service's own stop_grace_period (openmrs-db's restore gives its
         # server an hour to stop after an import): what it made is removed next, and a database
         # still importing doesn't stop on SIGTERM (the image's entrypoint script is PID 1), so the
         # whole period would be waited out.

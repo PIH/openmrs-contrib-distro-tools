@@ -88,12 +88,12 @@ services:
       - --progress-file=/staging/load-progress.json
     environment:
       MYSQL_HOST: openmrs-db
-      MYSQL_ROOT_PASSWORD: ${OPENMRS_DB_ROOT_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${OPENMRS_DB_ROOT_PASSWORD:?OPENMRS_DB_ROOT_PASSWORD must be set}
       # The schema whose routines, triggers and views defined by root@localhost or by an account the
       # server lacks go to the instance's account after the load
       # (utils/lib/mysql/import/hand-routines-to-account.sh says why).
       MYSQL_DATABASE: openmrs
-      MYSQL_USER: ${OPENMRS_DB_USER}
+      MYSQL_USER: ${OPENMRS_DB_USER:?OPENMRS_DB_USER must be set}
       # Where mysqlsh writes its own files (its log, history), as in the commands the load was tried with.
       MYSQLSH_USER_CONFIG_HOME: /tmp
     volumes:
