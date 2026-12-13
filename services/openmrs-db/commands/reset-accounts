@@ -1,0 +1,11 @@
+#!/bin/bash
+# Sets the MySQL accounts to the passwords now in the env files. Run it after rotating them: MySQL
+# takes OPENMRS_DB_ROOT_PASSWORD/OPENMRS_DB_PASSWORD only when it sets up an empty data directory.
+# OpenMRS needs nothing: openmrs-core 2.8.11+ writes the connection settings from the environment into
+# its runtime properties file on every start (TRUNK-6832). The instance is stopped for it and started
+# again (utils/lib/mysql/reset-accounts.sh). Run through pihx, which holds the instance lock and sets
+# the environment (pihx/script.py).
+set -euo pipefail
+MYSQL_ROOT_PASSWORD="$OPENMRS_DB_ROOT_PASSWORD" MYSQL_PASSWORD="$OPENMRS_DB_PASSWORD" \
+    exec "$PIHX_TOOLS/utils/lib/mysql/reset-accounts.sh" --volume="${SERVICE_NAME}_db-data" \
+    --image="$OPENMRS_DB_IMAGE_NAME:$OPENMRS_DB_IMAGE_TAG" --user="$OPENMRS_DB_USER" --database=openmrs

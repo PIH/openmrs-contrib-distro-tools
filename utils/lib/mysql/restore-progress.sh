@@ -1,10 +1,11 @@
 #!/bin/sh
-# Shows how far `initialize` has got restoring openmrs-db, every 30 seconds until Ctrl-C.
-# pihx: no-lock
+# Shows how far `initialize` has got restoring a MySQL service, every 30 seconds until Ctrl-C: the
+# body of the service's `restore-progress` command, run by its commands/restore-progress (which says
+# `pihx: no-lock`).
 #
-# Usage: pihx <instance> openmrs-db restore-progress [<seconds between lines> [<seconds of rate>]]
+# Usage: restore-progress.sh --service=<svc> -- [<seconds between lines> [<seconds of rate>]]
 #
-# Run it in a second terminal while `pihx <instance> initialize` restores openmrs-db. It reads file
+# Run it in a second terminal while `pihx <instance> initialize` restores the service. It reads file
 # offsets and sizes in the restore's containers, never the data:
 #   a dump (.sql, .sql.gz, or one extracted from .sql.7z/.zip, shown while it is extracted): how
 #     much of the file MySQL has read, as pv would (for a .sql.gz, of the compressed file), and
@@ -13,11 +14,22 @@
 #   a Percona backup: how much has been extracted, then how much of it is copied into db-data
 set -eu
 
+service=''
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --service=*) service=${1#*=} ;;
+        --) shift; break ;;
+        *) echo "error: unknown argument: $1 (the user's arguments follow --)" >&2; exit 2 ;;
+    esac
+    shift
+done
+[ -n "$service" ] || { echo "error: --service is required" >&2; exit 2; }
+
 interval=${1:-30}
 window=${2:-300}
 for n in "$interval" "$window"; do
     case "$n" in
-        ''|*[!0-9]*|0) echo "usage: pihx $PIHX_INSTANCE openmrs-db restore-progress [<seconds> [<seconds of rate>]]" >&2; exit 2 ;;
+        ''|*[!0-9]*|0) echo "usage: pihx $PIHX_INSTANCE $service restore-progress [<seconds> [<seconds of rate>]]" >&2; exit 2 ;;
     esac
 done
 
@@ -28,7 +40,7 @@ sizes() {
 }
 human() { awk -v b="$1" 'BEGIN { if (b >= 1073741824) printf "%.1fG", b / 1073741824; else printf "%.0fM", b / 1048576 }'; }
 
-# "<offset> <size>" of the dump under /docker-entrypoint-initdb.d that a process in openmrs-db is
+# "<offset> <size>" of the dump under /docker-entrypoint-initdb.d that a process in the service is
 # reading: gunzip for a .sql.gz, mysql for a .sql (MySQL's entrypoint imports it on first start).
 # The restore's .sh scripts there (change buffer, routines, ANALYZE) are open while they run: not
 # the dump, so skipped.
@@ -36,7 +48,7 @@ human() { awk -v b="$1" 'BEGIN { if (b >= 1073741824) printf "%.1fG", b / 107374
 # open files readable only with ptrace rights. The exec reads /proc and nothing else.
 dump_read() {
     # shellcheck disable=SC2016 # expanded in the container
-    docker exec --privileged -u 0 "$SERVICE_NAME-openmrs-db" sh -c '
+    docker exec --privileged -u 0 "$SERVICE_NAME-$service" sh -c '
         for fd in /proc/[0-9]*/fd/*; do
             file=$(readlink "$fd" 2>/dev/null) || continue
             case "$file" in
@@ -51,7 +63,7 @@ dump_read() {
 }
 
 # Said before anything is measured, so a slow first measurement doesn't look like nothing happening.
-echo "Watching $SERVICE_NAME's openmrs-db restore every ${interval}s (Ctrl-C to stop)."
+echo "Watching $SERVICE_NAME's $service restore every ${interval}s (Ctrl-C to stop)."
 start=$(date +%s)
 recent=""   # "<time> <offset>" readings of the last <window> seconds: the time left is from their rate
 while true; do
@@ -72,7 +84,7 @@ while true; do
         # Two sizes while the copy-back runs (the backup, then db-data); one while it's extracted.
         copy_back=$(sizes "$SERVICE_NAME-restore-mysql-volume" /staging/backup /var/lib/mysql)
         extracted=$(sizes "$SERVICE_NAME-extract-percona-backup" /staging)
-        # A .sql.7z or .sql.zip, extracted into db-init before openmrs-db starts.
+        # A .sql.7z or .sql.zip, extracted into db-init before the service starts.
         extracted_dump=$(sizes "$SERVICE_NAME-restore-mysql-dump-archive" /target)
         set -- $copy_back
         if [ $# -eq 2 ]; then
@@ -81,11 +93,11 @@ while true; do
             echo "$stamp extracting the Percona backup: $(human "$extracted") so far"
         elif [ -n "$extracted_dump" ]; then
             echo "$stamp extracting the dump archive: $(human "$extracted_dump") so far"
-        elif [ "$(docker inspect -f '{{.State.Running}}' "$SERVICE_NAME-openmrs-db" 2>/dev/null)" = true ]; then
+        elif [ "$(docker inspect -f '{{.State.Running}}' "$SERVICE_NAME-$service" 2>/dev/null)" = true ]; then
             # After a copy-back, or once a dump is imported, initialize finishes with the server itself.
-            echo "$stamp openmrs-db is running: no restore step is (initialize is finishing, or has finished)"
+            echo "$stamp $service is running: no restore step is (initialize is finishing, or has finished)"
         else
-            echo "$stamp nothing of openmrs-db's restore is running"
+            echo "$stamp nothing of $service's restore is running"
         fi
     fi
     sleep "$interval"

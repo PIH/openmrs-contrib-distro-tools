@@ -1,0 +1,23 @@
+#!/bin/bash
+# Runs SQL on the stopped instance's database, with nothing else of the instance running.
+#
+# Usage: pihx <instance> openmrs-db sql                   a mysql prompt, at a terminal
+#        pihx <instance> openmrs-db sql -e '<statements>'  e.g. a query or an update
+#        pihx <instance> openmrs-db sql < script.sql       a script, stopping at its first error
+#
+# Statements given with -e (or --execute=) are on pihx's command line, so the host's ps and your
+# shell history show them: anything sensitive (a password, a patient's details) goes in a script on
+# standard input instead.
+#
+# For changes that must be made before OpenMRS starts, e.g. on a restored copy of another instance:
+# turning off its scheduled tasks and integrations, or de-identifying it
+# (docs/copying-an-instance.md). `pihx <instance> start` always starts OpenMRS too, which would start
+# sending and serving whatever the database holds.
+#
+# The instance must be stopped, openmrs-db included. openmrs-db is started alone, mysql runs in it as
+# root on the openmrs database, and openmrs-db is stopped again, also after an error or Ctrl-C: the
+# MySQL toolkit's utils/lib/mysql/sql.sh does it (exec'd, so pihx's signals reach it).
+set -euo pipefail
+MYSQL_ROOT_PASSWORD="$OPENMRS_DB_ROOT_PASSWORD" exec "$PIHX_TOOLS/utils/lib/mysql/sql.sh" \
+    --service=openmrs-db --volume="${SERVICE_NAME}_db-data" --database=openmrs \
+    --opt-prefix=OPENMRS_DB_OPT_ --password-var=OPENMRS_DB_PASSWORD -- "$@"
