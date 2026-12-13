@@ -185,6 +185,18 @@ class CheckSpaceTest(InitializeTest):
         self.assertIn("warning: couldn't estimate the disk space db's entry needs; counting the "
                       "size of its replaced volumes instead.", self.check(minimum_kb={"db": 4096}))
 
+    def test_an_archives_staging_copy_is_counted_on_top_of_its_replaced_volumes_size(self):
+        # A 2.0M archive: 2.0M staged, then 2.0M imported, but the replaced volumes held 4.0M, so
+        # the import is counted as 4.0M, and the staging copy still on disk is added: 6.0M.
+        self.choices = [dataclasses.replace(self.choices[0], entry="db.tar",
+                                            path=Path("/f/db.tar"))]
+        self.set_env({"DISK_SPACE_FREE_KB": "5000"})
+        with self.assertRaises(CliError) as raised:
+            self.check(minimum_kb={"db": 4096})
+        self.assertIn("needs about 6.0M", str(raised.exception))
+        # Without --replace, as before: twice the archive's contents.
+        self.assertIn("needs about 4.0M", self.check())
+
     def test_an_entry_with_neither_an_estimate_nor_a_minimum_still_checks_the_others(self):
         # A second service's entry, whose size can't be told, and with no volume replaced.
         app = next(s for s in self.inst.services if s.name == "app")

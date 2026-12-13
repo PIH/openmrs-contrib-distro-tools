@@ -318,8 +318,9 @@ esac
 
 def _size_kb(env, images, choice):
     """What restoring <choice> writes, in KiB, measured in containers (the host path may be a link,
-    or unreadable to the caller): a directory's size; a file's contents (uncompressed); twice an
-    archive's contents, extracted before it is imported or copied. None if it can't be told."""
+    or unreadable to the caller), as (staged, restored): an archive is extracted to a staging volume
+    first (its contents), then imported or copied (its contents again); a directory or a file
+    (uncompressed) is restored as it is, with nothing staged. None if it can't be told."""
     path, archive = str(choice.path), archive_name_for(choice.entry)
     if archive in ("archive.7z", "archive.zip"):
         result = _docker(env, "run", "--rm", "-e", "ARCHIVE_PASSWORD",
@@ -328,7 +329,8 @@ def _size_kb(env, images, choice):
         if result.returncode != 0:
             return None
         total = sum(int(v) for v in re.findall(r"^Size = (\d+)$", result.stdout, re.MULTILINE))
-        return 2 * ((total + 1023) // 1024)
+        kb = (total + 1023) // 1024
+        return kb, kb
     mode = ("dir" if _is_dir_entry(choice) else
             "gz" if choice.entry.endswith((".gz", ".tgz")) else "file")
     result = _docker(env, "run", "--rm", *_bind(path, "/s"), images["ALPINE_IMAGE"],
@@ -336,7 +338,7 @@ def _size_kb(env, images, choice):
     kb = result.stdout.strip()
     if result.returncode != 0 or not kb.isdigit():
         return None
-    return int(kb) * (2 if archive else 1)
+    return (int(kb), int(kb)) if archive else (0, int(kb))
 
 
 def _is_dir_entry(choice):
@@ -359,20 +361,27 @@ def check_space(env, images, choices, minimum_kb=None, freed_kb=0, archive_kb=0)
     filesystems can't be told apart reliably (btrfs subvolumes, ZFS datasets of one pool). That
     may refuse when the archive is on another disk; it never passes when it shouldn't."""
     what = "restoring the instance's volumes"
-    sizes = [_size_kb(env, images, c) for c in choices]
-    if minimum_kb is not None:
-        for i, choice in enumerate(choices):
-            minimum = minimum_kb.get(choice.service.name)
-            if sizes[i] is None:
+    sizes = []
+    for choice in choices:
+        estimate = _size_kb(env, images, choice)
+        minimum = None if minimum_kb is None else minimum_kb.get(choice.service.name)
+        if estimate is None:
+            if minimum_kb is not None:
                 if minimum is None:
                     instead = "not counted"
                 else:
                     instead = "counting the size of its replaced volumes instead"
                 note(f"warning: couldn't estimate the disk space {choice.service.name}'s entry "
                      f"needs; {instead}.")
-                sizes[i] = minimum or 0
-            elif minimum is not None:
-                sizes[i] = max(sizes[i], minimum)
+                estimate = (0, minimum or 0)
+            sizes.append(None if estimate is None else sum(estimate))
+            continue
+        staged, restored = estimate
+        # The replaced volumes' size stands in for what is restored, never for what is staged:
+        # an archive's staging copy is on disk while the import writes, so it's added on top.
+        if minimum is not None:
+            restored = max(restored, minimum)
+        sizes.append(staged + restored)
     if any(s is None for s in sizes):
         note(f"warning: couldn't estimate the disk space {what} needs; not checked.")
         return
