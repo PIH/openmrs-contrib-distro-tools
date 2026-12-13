@@ -74,8 +74,15 @@ var options = {threads: parseInt(os.getenv("PIHX_THREADS")), deferTableIndexes: 
 if (os.getenv("PIHX_SCHEMA")) options.schema = os.getenv("PIHX_SCHEMA");
 util.loadDump(os.getenv("PIHX_DUMP_DIR"), options);
 '
-if ! printf '%s\n' "$MYSQL_ROOT_PASSWORD" |
-        mysqlsh --js --passwords-from-stdin --uri "root@$MYSQL_HOST:$port" -e "$script"; then
+load_status=0
+printf '%s\n' "$MYSQL_ROOT_PASSWORD" |
+    mysqlsh --js --passwords-from-stdin --uri "root@$MYSQL_HOST:$port" -e "$script" || load_status=$?
+# mysqlsh writes its password prompt ("Please provide the password for ...: ") to stdout with no
+# newline, and its other messages to stderr. Docker's log splits each stream into lines, so the next
+# line this container writes to stdout would continue the prompt's, and initialize, which shows only
+# lines that start with "pihx-restore: ", wouldn't show it. This ends the prompt's line.
+echo
+if [ "$load_status" -ne 0 ]; then
     echo "pihx-restore: error: util.loadDump failed; MySQL Shell's messages are in this container's log" >&2
     exit 1
 fi
