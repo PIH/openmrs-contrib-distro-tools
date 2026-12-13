@@ -10,25 +10,38 @@
 #   OPENMRS_DB_LOAD_BUFFER_POOL_SIZE, _THREADS and _DDL_BUFFER_SIZE, from the instance's memory
 #   limit and the host's CPUs (mysqlsh-settings.sh).
 set -eu
-case "$OPENMRS_DB_RESTORE_NAME" in
-    openmrs-db.percona*|openmrs-db.mysqlsh*) ;;
-    *) exit 0 ;;
-esac
-# openmrs-db depends on no other service, so its image is the only one listed.
-image=$(docker compose --project-directory "$PIHX_INSTANCE_DIR" config --images openmrs-db)
+
+# The image openmrs-db runs: it depends on no other service, so its image is the only one listed.
+instance_image() {
+    docker compose --project-directory "$PIHX_INSTANCE_DIR" config --images openmrs-db
+}
+
 case "$OPENMRS_DB_RESTORE_NAME" in
     openmrs-db.percona*)
+        image=$(instance_image)
         exec sh "$PIHX_TOOLS/utils/lib/mysql/percona-restore-check.sh" --image="$image" \
             --restore-path="$OPENMRS_DB_RESTORE_PATH" --restore-archive="${OPENMRS_DB_RESTORE_ARCHIVE:-}" \
-            --print-as=OPENMRS_DB_PERCONA_IMAGE ;;
+            --print-as=OPENMRS_DB_PERCONA_IMAGE
+        ;;
+    openmrs-db.mysqlsh*)
+        image=$(instance_image)
+        sh "$PIHX_TOOLS/utils/lib/mysql/mysqlsh-restore-check.sh" --image="$image" \
+            --restore-path="$OPENMRS_DB_RESTORE_PATH" --restore-archive="${OPENMRS_DB_RESTORE_ARCHIVE:-}"
+        # The instance's env files give OPENMRS_DB_MEMORY_LIMIT. Empty or 0 is no limit, as for
+        # Docker: the load may then use the host's memory (this container sees the host's
+        # /proc/meminfo, in kB).
+        memory_limit=${OPENMRS_DB_MEMORY_LIMIT:-}
+        case "$memory_limit" in
+            ''|0|0[bBkKmMgG])
+                mem_total_kb=$(sed -n 's/^MemTotal: *\([0-9]*\) kB$/\1/p' /proc/meminfo)
+                if [ -z "$mem_total_kb" ]; then
+                    echo "error: with no OPENMRS_DB_MEMORY_LIMIT, the load is sized from the host's memory, which /proc/meminfo doesn't give: set OPENMRS_DB_MEMORY_LIMIT in openmrs-db.env" >&2
+                    exit 1
+                fi
+                memory_limit="${mem_total_kb}k"
+                ;;
+        esac
+        exec sh "$PIHX_TOOLS/utils/lib/mysql/mysqlsh-settings.sh" --memory-limit="$memory_limit" \
+            --cpus="$(nproc)" --prefix=OPENMRS_DB_LOAD_
+        ;;
 esac
-sh "$PIHX_TOOLS/utils/lib/mysql/mysqlsh-restore-check.sh" --image="$image" \
-    --restore-path="$OPENMRS_DB_RESTORE_PATH" --restore-archive="${OPENMRS_DB_RESTORE_ARCHIVE:-}"
-# The instance's env files give OPENMRS_DB_MEMORY_LIMIT. Empty or 0 is no limit, as for Docker: the
-# load may then use the host's memory (this container sees the host's /proc/meminfo, in kB).
-memory_limit=${OPENMRS_DB_MEMORY_LIMIT:-}
-case "$memory_limit" in
-    ''|0|0[bBkKmMgG]) memory_limit="$(sed -n 's/^MemTotal: *\([0-9]*\) kB$/\1/p' /proc/meminfo)k" ;;
-esac
-exec sh "$PIHX_TOOLS/utils/lib/mysql/mysqlsh-settings.sh" --memory-limit="$memory_limit" \
-    --cpus="$(nproc)" --prefix=OPENMRS_DB_LOAD_

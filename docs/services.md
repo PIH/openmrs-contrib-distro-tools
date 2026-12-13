@@ -323,6 +323,7 @@ and, for what is the service's, a few inputs its compose file or wrappers give:
 | `import/*.sh` | mounted into `/docker-entrypoint-initdb.d` around a dump: change buffer on, routines handed to `MYSQL_USER`, tables analyzed, change buffer merged ([Restore](restore.md#from-mysql-56-to-84)) | the mount targets' sort prefixes (`0-`, `zz-`, `zz-zz-`, `zz-zz-zz-`) |
 | `backup-dump.sh` | the nightly dump into `<name>.sql.7z` | its `scripts/backup.sh`, which sets `DB_HOST`, `BACKUP_NAME` and the rest and runs it from `/opt/backup-mysql` (its `with-backups.yaml` mounts the toolkit there) |
 | `percona-restore-check.sh` | refuses a Percona backup of another MySQL version, prints the XtraBackup image | its `restore/prepare` |
+| `mysqlsh-load.sh` | loads a MySQL Shell dump with `util.loadDump` from `MYSQL_CLIENT_IMAGE`, then hands root@localhost's routines and triggers to `MYSQL_USER` (`import/hand-routines-to-account.sh`, over TCP with `MYSQL_HOST` set) | its restore overlay, which sets `MYSQL_HOST`, the dump directory, threads and progress file |
 | `summary.sh`, `sql.sh`, `reset-accounts.sh`, `restore-progress.sh` | the bodies of `summary` and the commands | its `summary.sh` and `commands/<name>`, which `exec` them with `--service=`, `--volume=`, `--database=` and the like |
 
 The files `pihx` finds by name (`summary.sh`, `restore/prepare`, `commands/<name>`, `scripts/backup.sh`

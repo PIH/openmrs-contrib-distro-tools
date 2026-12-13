@@ -18,15 +18,25 @@
 # The entrypoint runs it if it is executable and sources it otherwise, so the body is a subshell:
 # its exit and shell options never reach the entrypoint. Its lines that start with "pihx-restore: "
 # are printed by initialize; the rest of the log is kept, not printed.
+#
+# With MYSQL_HOST set (and MYSQL_PORT, default 3306), it connects over TCP to that server instead of
+# the entrypoint's socket: mysqlsh-load.sh runs it from a container of its own after a MySQL Shell
+# load, which keeps the dump's definers, root@localhost's among them.
 (
 set -euo pipefail
+
+if [ -n "${MYSQL_HOST:-}" ]; then
+    connection=(--protocol=tcp -h "$MYSQL_HOST" -P "${MYSQL_PORT:-3306}")
+else
+    connection=(--protocol=socket)
+fi
 
 # The root password goes in a defaults file on a pipe, as the entrypoint does, never on a command
 # line.
 as_root() { # <mysql|mysqldump> [args...]
     local client=$1; shift
     "$client" --defaults-extra-file=<(printf '[client]\npassword="%s"\n' "$MYSQL_ROOT_PASSWORD") \
-        -uroot --protocol=socket "$@"
+        -uroot "${connection[@]}" "$@"
 }
 
 # MariaDB has no such rule either; its 11.x images have only the mariadb client, no mysql.

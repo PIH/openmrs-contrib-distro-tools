@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Runs in MYSQL_CLIENT_IMAGE (mysql:8.4, which has mysqlsh, mysql and mysqldump): loads a MySQL Shell
+# dump (util.dumpSchemas' directory) into the server at MYSQL_HOST with util.loadDump, as root, then
+# hands the routines and triggers root@localhost defines to the service's account
+# (import/hand-routines-to-account.sh, mounted beside it as /hand-routines-to-account.sh, or found
+# next to this script). Run by a service's restore overlay, against a server started for the load.
+#
+# Usage: mysqlsh-load.sh --dump-dir=<dir> --threads=<n> --progress-file=<path> [--schema=<name>]
+#   --schema  loads the dump's one schema under this name (default: the name it was dumped with)
+# Environment:
+#   MYSQL_HOST, MYSQL_PORT (default 3306), MYSQL_ROOT_PASSWORD  the server, and root's password
+#   MYSQL_DATABASE, MYSQL_USER  the schema whose routines change hands, and the account they go to
+#   MYSQLSH_USER_CONFIG_HOME    a writable directory for mysqlsh's own files (e.g. /tmp)
+#
+# Its lines that start with "pihx-restore: " are printed by initialize; MySQL Shell's own output
+# stays in the log it keeps. The root password goes to mysqlsh on stdin (--passwords-from-stdin),
+# never on a command line, and the values reach the JS through the environment (os.getenv), never
+# spliced into its text, so no name or path can change what it runs.
+set -euo pipefail
+
+dump_dir='' threads='' progress_file='' schema=''
+for arg in "$@"; do
+    case "$arg" in
+        --dump-dir=*) dump_dir=${arg#*=} ;;
+        --threads=*) threads=${arg#*=} ;;
+        --progress-file=*) progress_file=${arg#*=} ;;
+        --schema=*) schema=${arg#*=} ;;
+        *) echo "pihx-restore: error: unknown argument: $arg" >&2; exit 2 ;;
+    esac
+done
+[ -n "$dump_dir" ] || { echo "pihx-restore: error: --dump-dir is required" >&2; exit 2; }
+[ -n "$progress_file" ] || { echo "pihx-restore: error: --progress-file is required" >&2; exit 2; }
+case "$threads" in
+    ''|*[!0-9]*) echo "pihx-restore: error: --threads must be a number: $threads" >&2; exit 2 ;;
+esac
+: "${MYSQL_HOST:?MYSQL_HOST must be set}"
+: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set}"
+port=${MYSQL_PORT:-3306}
+
+echo "pihx-restore: Loading the MySQL Shell dump with $threads threads"
+start=$(date +%s)
+
+# The options, for each run and why:
+# - deferTableIndexes 'all': secondary indexes are built after the rows, in one sort per index,
+#   rather than updated row by row (the fastest in the UHM-3175 trials).
+# - skipBinlog: the load isn't written to binary logs (the server also runs with skip_log_bin).
+# - analyzeTables 'on': counts the rows of every table, so the first queries are planned on real
+#   counts (as import/analyze-tables.sh does after a mysqldump import).
+# - ignoreVersion: a dump from 5.6 or 5.7 loads into 8.4 (the restore's prepare has already refused
+#   one from a newer MySQL).
+# - progressFile: where a load resumes from, and what its progress is read from.
+# - showProgress false: no progress bar in the log initialize keeps.
+export PIHX_DUMP_DIR=$dump_dir PIHX_THREADS=$threads PIHX_PROGRESS_FILE=$progress_file \
+    PIHX_SCHEMA=$schema
+# shellcheck disable=SC2016 # JS, not shell: its values come from the environment.
+script='
+var options = {threads: parseInt(os.getenv("PIHX_THREADS")), deferTableIndexes: "all",
+               skipBinlog: true, analyzeTables: "on", ignoreVersion: true,
+               progressFile: os.getenv("PIHX_PROGRESS_FILE"), showProgress: false};
+if (os.getenv("PIHX_SCHEMA")) options.schema = os.getenv("PIHX_SCHEMA");
+util.loadDump(os.getenv("PIHX_DUMP_DIR"), options);
+'
+printf '%s\n' "$MYSQL_ROOT_PASSWORD" |
+    mysqlsh --js --passwords-from-stdin --uri "root@$MYSQL_HOST:$port" -e "$script"
+
+# The dump keeps its definers: root@localhost's objects are the instance account's to replace
+# (hand-routines-to-account.sh says why), over TCP to MYSQL_HOST.
+hand_over=/hand-routines-to-account.sh
+[ -f "$hand_over" ] || hand_over="$(dirname "$0")/import/hand-routines-to-account.sh"
+MYSQL_PORT=$port bash "$hand_over"
+
+echo "pihx-restore: Loaded in $(( ($(date +%s) - start) / 60 )) min"
