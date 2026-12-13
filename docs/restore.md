@@ -376,8 +376,17 @@ change buffer as a source of hard-to-reproduce corruption, and the known corrupt
 buffered changes merged after a crash, a restart or an index rebuild. So the import server's stop is a
 slow shutdown, which merges them all into the indexes first
 ([merge-change-buffer.sh](../services/openmrs-db/restore/merge-change-buffer.sh)): the instance starts
-with the change buffer empty and its own setting, and `initialize` prints both steps. A failed
-import is removed and run again, as before. MariaDB 11 has no change buffer; neither step runs there.
+with the change buffer empty and its own setting, and `initialize` prints both steps. On 8.4 the
+image's entrypoint gives that stop at most an hour (mysqladmin's `shutdown-timeout`) and fails the
+import if it takes longer; 5.6's waits without a limit. The merge also counts against
+`PIHX_INITIALIZE_TIMEOUT` (default 3600 s), which covers the whole import: set it higher for a large
+site. A failed import is removed and run again, as before. MariaDB 11 has no change buffer; neither
+step runs there.
+
+After the import, `initialize` stops the restored server with up to an hour to finish
+(`stop_grace_period` in the restore overlays), not Compose's default 10 seconds: the import's settings
+last until that server stops, and without the doublewrite buffer a page cut off mid-write by a kill
+can't be repaired.
 
 The buffer pool is the instance's own `innodb_buffer_pool_size`; a bigger one still
 helps (4G: 5.6 168 s, 8.4 243 s, with or without the change buffer). 8.4 stays about 1.4

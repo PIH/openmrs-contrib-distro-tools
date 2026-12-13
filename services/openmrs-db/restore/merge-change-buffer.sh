@@ -8,10 +8,12 @@
 # merged later, while the instance is in service. MariaDB removed the change buffer as a source of
 # hard-to-reproduce corruption, and MySQL's tuning guide warns about it during recovery and bulk loads;
 # the known corruption paths need buffered changes to be merged after a crash, a restart or an index
-# rebuild. Merging them all here, in the import, leaves none of that for service. The entrypoint waits
-# for its import server to stop without a time limit, so the merge isn't cut short (pihx's own stop,
-# after the import, would kill the server after 10 seconds). A slow shutdown also finishes purging,
-# which after an import is little.
+# rebuild. Merging them all here, in the import, leaves none of that for service. The entrypoint stops
+# its import server itself, which gives the merge more time than pihx's own stop would. MySQL 8's
+# entrypoint (mysqladmin shutdown) waits up to an hour (mysqladmin's shutdown-timeout, 3600 s) and
+# fails the import if the server hasn't stopped by then; 5.6's waits without a limit. The merge also
+# counts against PIHX_INITIALIZE_TIMEOUT, which covers the whole import. A slow shutdown also finishes
+# purging, which after an import is little.
 #
 # Only where the change buffer is on during the import (MySQL 5.6, 8.x with change-buffer-on.sh); not
 # on MariaDB 11, which has none.
