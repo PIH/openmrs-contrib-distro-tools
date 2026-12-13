@@ -109,8 +109,10 @@ declaration missing a value changes nothing; anything else wrong fails with MySQ
 way its log (`pihx <name> logs openmrs-db-accounts`) says why. Accounts that aren't declared, and the
 same user's accounts for other hosts, are left alone: removing one is up to you. `root` and the
 OpenMRS account (`OPENMRS_DB_USER`) can't be declared: their passwords are the instance's own
-(`OPENMRS_DB_*`). If it fails, so do `start` and `update`, naming it, and a lock-holding `run-service`
-(petl) doesn't run.
+(`OPENMRS_DB_*`): PETL, for one, has an account of its own (`PETL_MYSQL_USER='petl'`). If it fails,
+so do `start` and `update`, naming it, and a lock-holding `run-service` (petl) doesn't run. The work
+is done by the MySQL toolkit's [`ensure-accounts.sh`](../../utils/lib/mysql/ensure-accounts.sh), told
+openmrs-db's prefix (`OPENMRS_DB_ACCOUNT_`).
 
 A service's account belongs in that service's own `with-openmrs-db.yaml`, from values in its own env
 file, as [petl's](../petl/with-openmrs-db.yaml) is: only `openmrs-db-accounts` sees it, and changing

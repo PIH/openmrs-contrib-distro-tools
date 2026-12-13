@@ -44,7 +44,7 @@ services:
           memory: ${OPENMRS_DB_MEMORY_LIMIT}
 
   # Makes sure the MySQL accounts declared in env as OPENMRS_DB_ACCOUNT_<ID>_* exist, with those
-  # passwords, grants and databases (scripts/ensure-mysql-accounts.sh). Runs on every
+  # passwords, grants and databases (utils/lib/mysql/ensure-accounts.sh). Runs on every
   # start, and first for any service that depends on it, so a restored or rotated database gets them.
   openmrs-db-accounts:
     container_name: ${SERVICE_NAME}-openmrs-db-accounts
@@ -59,11 +59,17 @@ services:
       - path: ${PIHX_TOOLS}/services/openmrs-db/env.defaults
       - path: ${PIHX_INSTANCE_DIR}/openmrs-db.env
         required: false
+    # The toolkit's script (utils/lib/mysql/ensure-accounts.sh), told openmrs-db's prefix, server and
+    # own account, and the names of the variables its refusal cites.
     environment:
       MYSQL_ROOT_PASSWORD: ${OPENMRS_DB_ROOT_PASSWORD}
-      OPENMRS_DB_USER: ${OPENMRS_DB_USER}
+      MYSQL_USER: ${OPENMRS_DB_USER}
+      MYSQL_ACCOUNT_PREFIX: OPENMRS_DB_ACCOUNT_
+      DB_HOST: openmrs-db
+      MYSQL_PASSWORD_VAR: OPENMRS_DB_PASSWORD
+      MYSQL_ROOT_PASSWORD_VAR: OPENMRS_DB_ROOT_PASSWORD
     volumes:
-      - ${PIHX_TOOLS}/services/openmrs-db/scripts/ensure-mysql-accounts.sh:/ensure-mysql-accounts.sh:ro
+      - ${PIHX_TOOLS}/utils/lib/mysql/ensure-accounts.sh:/ensure-mysql-accounts.sh:ro
       - ${PIHX_TOOLS}/utils/lib/mysql/accounts.sh:/mysql-accounts.sh:ro
     # A VOLUME of the image this container doesn't use: a tmpfs leaves no anonymous volume behind.
     tmpfs:

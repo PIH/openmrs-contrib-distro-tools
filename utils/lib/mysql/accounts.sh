@@ -1,4 +1,4 @@
-# SQL for MySQL/MariaDB accounts, shared by reset-mysql-accounts.sh and ensure-mysql-accounts.sh.
+# SQL for MySQL/MariaDB accounts, shared by utils/lib/in-container/reset-mysql-accounts.sh and ensure-accounts.sh.
 # Sourced inside a MySQL/MariaDB image. Each sql_* function prints a statement.
 # shellcheck shell=bash
 
