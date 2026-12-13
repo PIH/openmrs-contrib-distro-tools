@@ -9,7 +9,7 @@
 # re-creates its routines at every start, as the instance's account. MySQL 5.6 and MariaDB have no
 # such rule, so there is nothing to do on them. Only root@localhost's objects change hands, and only
 # in the instance's database: the account has no privileges in any other database a dump holds.
-# Views are left alone: replacing a view root defined works.
+# Without HAND_OVER_ORPHANED_DEFINERS, views are left alone: replacing a view root defined works.
 #
 # HAND_OVER_ORPHANED_DEFINERS=1 (mysqlsh-load.sh sets it): also hands over the routines, triggers
 # and views whose definer is an account the server doesn't have (none in mysql.user), views
@@ -105,18 +105,29 @@ else
         "so it can replace them."
 fi
 
+# A value as an SQL string literal's contents, and as a quoted identifier's: view names come from
+# the database, so a quote or backtick in one can't break the statements below.
+sql_string() { local s=${1//\\/\\\\}; printf '%s' "${s//\'/\'\'}"; }
+sql_name() { printf '%s' "${1//\`/\`\`}"; }
+
 # First each view, altered as it is but for its definer: mysqldump below locks the views too, which
-# fails on one whose definer doesn't exist. information_schema has no algorithm: it is read
-# from SHOW CREATE VIEW, whose text starts "CREATE ALGORITHM=<algorithm> ".
+# fails on one whose definer doesn't exist. information_schema has no algorithm: it is read from
+# SHOW CREATE VIEW, whose text starts "CREATE ALGORITHM=<algorithm> ". ALTER VIEW records the
+# session's character_set_client and collation_connection as the view's, so each statement first
+# sets the view's own, as mysqldump does (a 5.6 view's may be utf8 or latin1).
 while IFS= read -r view; do
     [ -n "$view" ] || continue
-    algorithm=$(as_root mysql -N -B -e "SHOW CREATE VIEW \`$db\`.\`$view\`" |
+    algorithm=$(as_root mysql -N -B -e "SHOW CREATE VIEW \`$(sql_name "$db")\`.\`$(sql_name "$view")\`" |
         sed -n 's/^[^\t]*\tCREATE ALGORITHM=\([A-Z]*\) .*/\1/p')
     as_root mysql -N -B --raw -e "
-        SELECT CONCAT('ALTER ALGORITHM=${algorithm:-UNDEFINED} DEFINER=\`$MYSQL_USER\`@\`%\` SQL SECURITY ',
-                      security_type, ' VIEW \`', table_schema, '\`.\`', table_name, '\` AS ', view_definition,
+        SELECT CONCAT('SET character_set_client = ', QUOTE(character_set_client),
+                      ', collation_connection = ', QUOTE(collation_connection), ';\n',
+                      'ALTER ALGORITHM=${algorithm:-UNDEFINED} DEFINER=\`$(sql_string "$(sql_name "$MYSQL_USER")")\`@\`%\` SQL SECURITY ',
+                      security_type, ' VIEW \`', REPLACE(table_schema, '\`', '\`\`'), '\`.\`',
+                      REPLACE(table_name, '\`', '\`\`'), '\` AS ', view_definition,
                       IF(check_option = 'NONE', '', CONCAT(' WITH ', check_option, ' CHECK OPTION')), ';')
-          FROM information_schema.views WHERE table_schema = '$db' AND table_name = '$view'" |
+          FROM information_schema.views
+         WHERE table_schema = '$(sql_string "$db")' AND table_name = '$(sql_string "$view")'" |
         as_root mysql "$db"
 done <<< "$views"
 

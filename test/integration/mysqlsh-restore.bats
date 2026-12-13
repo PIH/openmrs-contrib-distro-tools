@@ -117,6 +117,10 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
         CREATE DEFINER='legacy'@'%' SQL SECURITY DEFINER VIEW openmrs.visit_ids AS SELECT id FROM openmrs.visit;
         CREATE DEFINER='legacy'@'%' TRIGGER openmrs.visit_ins AFTER INSERT ON openmrs.visit
             FOR EACH ROW INSERT INTO openmrs.visit_log VALUES (NEW.id);" 2>/dev/null
+    # The view's own collation_connection (the 5.6 client's), which the hand-over keeps.
+    local view_collation
+    view_collation=$(mysql_exec "$src" openmrs "SELECT collation_connection FROM information_schema.views WHERE table_schema = 'openmrs' AND table_name = 'visit_ids'")
+    [ -n "$view_collation" ]
     fingerprint_source "$src" before.txt
     mysqlsh_dump "$src" dump
 
@@ -138,6 +142,8 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     assert_output $'1\t42'
     run mysql_exec "$NAME-openmrs-db" openmrs 'INSERT INTO openmrs.visit VALUES (3, "2026-09-02 10:00:00", NULL); SELECT id FROM openmrs.visit_log; SELECT COUNT(*) FROM openmrs.visit_ids'
     assert_output $'3\n3'
+    run mysql_exec "$NAME-openmrs-db" openmrs "SELECT definer, collation_connection FROM information_schema.views WHERE table_schema = 'openmrs' AND table_name = 'visit_ids'"
+    assert_output "openmrs@%"$'\t'"$view_collation"
 }
 
 @test "an 8.4 database dumped with MySQL Shell restores into 8.4" {
