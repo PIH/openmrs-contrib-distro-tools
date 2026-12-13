@@ -35,7 +35,10 @@
   `test/args/completion.bats` fails when they differ: a new command goes in both.
 - `bin/openmrs-utils` and `utils/` are the standalone Bash utilities, which run on the host and also
   work against legacy servers; `utils/lib/` holds their shared helpers and `utils/lib/in-container/`
-  the scripts that run inside a container. `bin/openmrs-sdk` wraps the OpenMRS SDK.
+  the scripts that run inside a container. `utils/lib/mysql/` is the MySQL toolkit, which any MySQL
+  service uses through thin files of its own, and which names no product or service
+  ([A MySQL service](services.md#a-mysql-service-the-toolkit-in-utilslibmysql)). `bin/openmrs-sdk` wraps
+  the OpenMRS SDK.
 - `images/<name>/` holds images this repo builds (an image's tag is the hash of its directory,
   `utils/hash-directory.sh`), and `instance.env.defaults` the values every instance starts from.
 

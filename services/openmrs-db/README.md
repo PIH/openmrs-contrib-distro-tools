@@ -5,6 +5,10 @@ and the one-shot `openmrs-db-accounts` that keeps the declared MySQL accounts in
 in the instance's `openmrs-db.env`; defaults are in [`env.defaults`](env.defaults). With the `backups`
 service, each backup run dumps the `openmrs` database (and any in `OPENMRS_DB_BACKUP_EXTRA_DATABASES`) into `openmrs-db.sql.7z` ([Backups](../../docs/backups.md)).
 
+The scripts behind it are the MySQL toolkit's, in [`utils/lib/mysql/`](../../utils/lib/mysql/), shared with any
+other MySQL service; this directory holds openmrs-db's compose file, restore overlays and the thin
+files that pass them its settings ([A MySQL service](../../docs/services.md#a-mysql-service-the-toolkit-in-utilslibmysql)).
+
 | Variable | Default | |
 |---|---|---|
 | `OPENMRS_DB_IMAGE_NAME`, `OPENMRS_DB_IMAGE_TAG` | `mysql`, `5.6` | any MySQL or MariaDB image. After a physical restore, the tag should still match the version the backup came from |
