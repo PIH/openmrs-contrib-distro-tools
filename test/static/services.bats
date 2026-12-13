@@ -546,3 +546,21 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
     run jq -r '.services.dhis2.image, .services["dhis2-setup"].environment.DHIS2_BASE_URL' <<< "$output"
     assert_output $'tomcat:9-jdk11-temurin-noble\nhttps://example.org/dhis'
 }
+
+# The MySQL toolkit (utils/lib/mysql/) is for any MySQL service: what is a service's own (its names, its
+# variables, its database) comes from the service's compose file or wrapper. A comment may name one
+# as an example of why.
+@test "utils/lib/mysql names no product or service outside comments" {
+    cd "$REPO_ROOT"
+    run sh -c "grep -rniE 'openmrs|petl|dhis2' utils/lib/mysql | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#'"
+    assert_output ''
+}
+
+@test "every utils/lib/mysql path a service mounts exists" {
+    cd "$REPO_ROOT"
+    local path missing=()
+    for path in $(grep -ohE '\$\{PIHX_TOOLS\}/utils/lib/mysql/[^:" ]*' services/*/*.yaml services/*/restore/*.yaml | sort -u); do
+        [ -e "${path/\$\{PIHX_TOOLS\}/$REPO_ROOT}" ] || missing+=("$path")
+    done
+    [ ${#missing[@]} -eq 0 ] || fail "missing: ${missing[*]}"
+}

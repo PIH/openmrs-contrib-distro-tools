@@ -81,7 +81,7 @@ Not set: `mysql_native_password` (not loaded in 8.4; accounts use `caching_sha2_
 
 Binary logging stays at 8.4's default: on, with a 30-day expiry. `binlog_expire_logs_seconds` replaces
 `expire_logs_days`, which 8.4 no longer has; set `OPENMRS_DB_OPT_binlog_expire_logs_seconds` per
-instance to change that server's expiry. [`mysql-accounts.sh`](scripts/mysql-accounts.sh) needs no change on 8.4:
+instance to change that server's expiry. [`accounts.sh`](../../utils/lib/mysql/accounts.sh) needs no change on 8.4:
 it creates accounts with `CREATE USER ... IDENTIFIED BY`, which uses the server's default plugin.
 
 ## MySQL accounts
