@@ -5,6 +5,10 @@ services:
   openmrs-db:
     # A failed import should stop, not restart into a half-initialized data directory.
     restart: "no"
+    # initialize stops this server after the import: give it the time it needs, not Compose's 10 s.
+    # The settings below last until it stops, and without the doublewrite buffer a page cut off
+    # mid-write by a kill can't be repaired.
+    stop_grace_period: 1h
     # The import isn't written to binary logs (on by default from MySQL 8): no replica or
     # point-in-time recovery could use them, and they would double the disk the import needs and
     # slow it. A bare --skip-log-bin, only while initialize runs: the next start logs again. It
