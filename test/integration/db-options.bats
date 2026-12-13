@@ -1,6 +1,3 @@
-    local name
-    name="$(instance)"
-    [ -n "$(mysql_84_options)" ] || fail "utils/lib/mysql/8.4.options holds no options"
 #!/usr/bin/env bats
 # openmrs-db's server options come from OPENMRS_DB_OPT_* variables (its defaults and openmrs-db.env);
 # binary logging is one such option, and purge-binlogs lets the server clean up before it's turned
