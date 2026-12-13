@@ -492,6 +492,7 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
     assert_line "$REPO_ROOT/services/openmrs-db/scripts:/opt/backup-services/openmrs-db:true"
     assert_line "$REPO_ROOT/services/openmrs/scripts:/opt/backup-services/openmrs:true"
     assert_line "$REPO_ROOT/utils/lib/in-container:/opt/backup-lib:true"
+    assert_line "$REPO_ROOT/utils/lib/mysql:/opt/backup-mysql:true"
     # Without them, the backups container gets none of their values or scripts.
     run instance_compose "$dir" backups -- config --format json
     assert_success
@@ -504,9 +505,9 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
 }
 
 @test "every backup script caps 7z's threads, so it fits the backups container's memory limit on a host with many CPUs" {
-    run grep -n '7z a ' "$REPO_ROOT"/services/*/scripts/backup.sh
+    run grep -n '7z a ' "$REPO_ROOT"/services/*/scripts/backup.sh "$REPO_ROOT"/utils/lib/mysql/backup-dump.sh
     assert_success
-    run bash -c "grep -n '7z a ' '$REPO_ROOT'/services/*/scripts/backup.sh | grep -v -e ' -mmt2 '"
+    run bash -c "grep -n '7z a ' '$REPO_ROOT'/services/*/scripts/backup.sh '$REPO_ROOT'/utils/lib/mysql/backup-dump.sh | grep -v -e ' -mmt2 '"
     assert_output ""
 }
 
@@ -545,4 +546,22 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
     assert_success
     run jq -r '.services.dhis2.image, .services["dhis2-setup"].environment.DHIS2_BASE_URL' <<< "$output"
     assert_output $'tomcat:9-jdk11-temurin-noble\nhttps://example.org/dhis'
+}
+
+# The MySQL toolkit (utils/lib/mysql/) is for any MySQL service: what is a service's own (its names, its
+# variables, its database) comes from the service's compose file or wrapper. A comment may name one
+# as an example of why.
+@test "utils/lib/mysql names no product or service outside comments" {
+    cd "$REPO_ROOT"
+    run sh -c "grep -rniE 'openmrs|petl|dhis2' utils/lib/mysql | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#'"
+    assert_output ''
+}
+
+@test "every utils/lib/mysql path a service mounts exists" {
+    cd "$REPO_ROOT"
+    local path missing=()
+    for path in $(grep -ohE '\$\{PIHX_TOOLS\}/utils/lib/mysql/[^:" ]*' services/*/*.yaml services/*/restore/*.yaml | sort -u); do
+        [ -e "${path/\$\{PIHX_TOOLS\}/$REPO_ROOT}" ] || missing+=("$path")
+    done
+    [ ${#missing[@]} -eq 0 ] || fail "missing: ${missing[*]}"
 }

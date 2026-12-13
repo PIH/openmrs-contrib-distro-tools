@@ -56,24 +56,24 @@ services:
       - db-init:/docker-entrypoint-initdb.d
       # As in dump.yaml: hands the routines and triggers the import made to the instance's account.
       - type: bind
-        source: ${PIHX_TOOLS}/services/openmrs-db/restore/hand-routines-to-account.sh
+        source: ${PIHX_TOOLS}/utils/lib/mysql/import/hand-routines-to-account.sh
         target: /docker-entrypoint-initdb.d/zz-hand-routines-to-account.sh
         read_only: true
       # And counts the rows of every table, so the first queries are planned on real counts (the
       # script says why).
       - type: bind
-        source: ${PIHX_TOOLS}/services/openmrs-db/restore/analyze-tables.sh
+        source: ${PIHX_TOOLS}/utils/lib/mysql/import/analyze-tables.sh
         target: /docker-entrypoint-initdb.d/zz-zz-analyze-tables.sh
         read_only: true
       # And turns on InnoDB's change buffer for the import (before the dump: "0-" sorts first), and
       # has the import server merge it all as it stops (last), so the instance starts with it empty
       # (the scripts say why).
       - type: bind
-        source: ${PIHX_TOOLS}/services/openmrs-db/restore/change-buffer-on.sh
+        source: ${PIHX_TOOLS}/utils/lib/mysql/import/change-buffer-on.sh
         target: /docker-entrypoint-initdb.d/0-change-buffer-on.sh
         read_only: true
       - type: bind
-        source: ${PIHX_TOOLS}/services/openmrs-db/restore/merge-change-buffer.sh
+        source: ${PIHX_TOOLS}/utils/lib/mysql/import/merge-change-buffer.sh
         target: /docker-entrypoint-initdb.d/zz-zz-zz-merge-change-buffer.sh
         read_only: true
 

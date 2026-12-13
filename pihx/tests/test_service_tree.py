@@ -211,9 +211,11 @@ class ServiceTreeTest(unittest.TestCase):
             text = "".join(f.read_text() for f in [svc.compose_file, *svc.with_files.values()])
             for mounted in re.findall(r"\$\{PIHX_TOOLS\}/((?:services|utils)/[^:\s]+):", text):
                 self.assertTrue((TOOLS / mounted).exists(), f"{name}: {mounted} doesn't exist")
-                # A file in, or the whole of, its own scripts directory or the in-container library.
+                # A file in, or the whole of, its own scripts directory, the in-container library or the
+                # MySQL toolkit.
                 self.assertTrue(f"{mounted}/".startswith((f"services/{name}/scripts/",
-                                                          "utils/lib/in-container/")), f"{name}: {mounted}")
+                                                          "utils/lib/in-container/", "utils/lib/mysql/")),
+                                f"{name}: {mounted}")
 
     def test_every_service_says_what_happens_to_its_data(self):
         """A script runs in the backups container; none: nothing to back up; absent: not backed up

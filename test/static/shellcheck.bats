@@ -14,6 +14,7 @@ run_shellcheck() {
 scripts() {
     (cd "$REPO_ROOT" && ls bin/* utils/*.sh utils/lib/in-container/*.sh setup.sh test/run \
         services/*/scripts/*.sh services/*/restore/prepare services/*/start/* \
+        utils/lib/mysql/*.sh utils/lib/mysql/import/*.sh \
         services/*/summary.sh services/*/commands/*)
 }
 

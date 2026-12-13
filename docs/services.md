@@ -307,6 +307,28 @@ them once that has finished. Without one (stdin or stdout redirected, `ssh` with
 command runs in a process group of its own, and `pihx` sends Ctrl-C, SIGTERM and SIGHUP to that
 whole group.
 
+### A MySQL service: the toolkit in `utils/lib/mysql/`
+
+What pihx knows about running MySQL (or MariaDB) is in [`utils/lib/mysql/`](../utils/lib/mysql/), for
+any service whose container is a MySQL server, so a second one doesn't copy `openmrs-db`'s. Nothing
+there names a product or a service (`test/static/services.bats` checks it). The scripts read the
+MySQL image's own variables (`MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`)
+and, for what is the service's, a few inputs its compose file or wrappers give:
+
+| File | What it is | The service gives |
+|---|---|---|
+| `8.4.options` | the MySQL 8.4 option set, one `<option>=<value>` per line | its prefix, when an instance adds them (`sed -n 's/^[a-z]/<PREFIX>&/p'`) |
+| `server-entrypoint.sh` | the server container's entrypoint: `<prefix><option>` variables become server flags; a backslash password is refused on a mysql image's first setup | `MYSQL_OPT_PREFIX`, `MYSQL_PASSWORD_VAR`, `MYSQL_ROOT_PASSWORD_VAR` (the variable names its messages cite) |
+| `ensure-accounts.sh`, `accounts.sh` | the accounts container: declared accounts made and kept in place | `MYSQL_ACCOUNT_PREFIX`, `DB_HOST`, `MYSQL_USER` (its own account, which can't be declared: without it only `root` is reserved), the two `_VAR` names |
+| `import/*.sh` | mounted into `/docker-entrypoint-initdb.d` around a dump: change buffer on, routines handed to `MYSQL_USER`, tables analyzed, change buffer merged ([Restore](restore.md#from-mysql-56-to-84)) | the mount targets' sort prefixes (`0-`, `zz-`, `zz-zz-`, `zz-zz-zz-`) |
+| `backup-dump.sh` | the nightly dump into `<name>.sql.7z` | its `scripts/backup.sh`, which sets `DB_HOST`, `BACKUP_NAME` and the rest and runs it from `/opt/backup-mysql` (its `with-backups.yaml` mounts the toolkit there) |
+| `percona-restore-check.sh` | refuses a Percona backup of another MySQL version, prints the XtraBackup image | its `restore/prepare` |
+| `summary.sh`, `sql.sh`, `reset-accounts.sh`, `restore-progress.sh` | the bodies of `summary` and the commands | its `summary.sh` and `commands/<name>`, which `exec` them with `--service=`, `--volume=`, `--database=` and the like |
+
+The files `pihx` finds by name (`summary.sh`, `restore/prepare`, `commands/<name>`, `scripts/backup.sh`
+and the restore overlays) stay in the service's directory: each is a few lines that map the service's
+variables onto these inputs. [`openmrs-db`](../services/openmrs-db/) is the example.
+
 ### What a script's environment holds
 
 Every script (restore hooks, `summary.sh`, commands) runs inside `pihx`'s container with the instance's

@@ -319,7 +319,7 @@ Otherwise, in order:
    up with `openmrs-utils backup-openmrs-data-directory --volume=<name>_openmrs-data
    --output=run/openmrs.tar.gz`, but then `--replace` replaces `openmrs-data` as well.
 4. **Keep a copy of the instance's `openmrs-db.env`** (e.g. `openmrs-db.env.5.6`), then set the 8.4
-   tag and the lines of `services/openmrs-db/mysql-8.4.env` in it
+   tag and the 8.4 options in it
    ([README](../services/openmrs-db/README.md#mysql-84)). If the move is abandoned, the copy is what
    goes back with the 5.6 data: the archived volume, or with `--no-archive`, step 3's backup or dump.
 5. **`pihx <name> initialize --from run --replace`**, in `tmux` or `screen`. It lists the volumes it
@@ -371,11 +371,11 @@ The import also turns on InnoDB's change buffer, which 8.4 has off by default (5
 9.5 turned it back on). Without it, once a big table's indexes don't fit in the buffer pool, each index
 entry inserted is a random read: a synthetic import of 6 million `obs` rows took 1638 s on 8.4 with a
 256M buffer pool, 426 s with the change buffer on, and 446 s on 5.6
-([change-buffer-on.sh](../services/openmrs-db/restore/change-buffer-on.sh)). MariaDB removed the
+([change-buffer-on.sh](../utils/lib/mysql/import/change-buffer-on.sh)). MariaDB removed the
 change buffer as a source of hard-to-reproduce corruption, and the known corruption paths need
 buffered changes merged after a crash, a restart or an index rebuild. So the import server's stop is a
 slow shutdown, which merges them all into the indexes first
-([merge-change-buffer.sh](../services/openmrs-db/restore/merge-change-buffer.sh)): the instance starts
+([merge-change-buffer.sh](../utils/lib/mysql/import/merge-change-buffer.sh)): the instance starts
 with the change buffer empty and its own setting, and `initialize` prints both steps. On 8.4 the
 image's entrypoint gives that stop at most an hour (mysqladmin's `shutdown-timeout`) and fails the
 import if it takes longer; 5.6's waits without a limit. The merge also counts against
@@ -400,12 +400,12 @@ become the definer of its functions, procedures and triggers. From MySQL 8.0.16 
 re-creates its routines at every start as the instance's account: zldmu's first 8.4 start failed on
 `DROP PROCEDURE`. So after the import, on MySQL 8, the restore hands the `openmrs` database's
 routines and triggers from root to the instance's account
-([hand-routines-to-account.sh](../services/openmrs-db/restore/hand-routines-to-account.sh)), and
+([hand-routines-to-account.sh](../utils/lib/mysql/import/hand-routines-to-account.sh)), and
 `initialize` prints how many (`openmrs-db: Handing 192 routines and triggers of openmrs ...`).
 Other databases in the dump keep root as their definer.
 
 Then the restore counts the rows of every table it loaded (`ANALYZE TABLE`,
-[analyze-tables.sh](../services/openmrs-db/restore/analyze-tables.sh)), and `initialize` says so
+[analyze-tables.sh](../utils/lib/mysql/import/analyze-tables.sh)), and `initialize` says so
 (`openmrs-db: Counting the rows of 241 tables ...`). InnoDB counts a loaded table's rows in the
 background, some time after the load, and the import server is stopped right after it, which drops the
 counts not yet made. A table loaded near the end then keeps the count it had when empty, and the

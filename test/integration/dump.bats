@@ -224,7 +224,7 @@ initialize_from() { # <dump>
 # --- MySQL 5.6 to 8.4 ------------------------------------------------------------------------------
 
 @test "a MySQL 5.6 dump restores into an 8.4 instance: zero date, function, view and trigger" {
-    local src set_file="$REPO_ROOT/services/openmrs-db/mysql-8.4.env"
+    local src
     src="$(res src56)"
     start_source_db "$src"
     # only openmrs (a logical restore brings no other database); session sql_mode='' lets 5.6 store a zero date; each object has a definer no target has
@@ -249,7 +249,7 @@ initialize_from() { # <dump>
 
     NAME="$(instance)"
     create_instance "$NAME" --services=openmrs-db
-    cat "$set_file" >> "$(env_file_of "$NAME" openmrs-db)"
+    mysql_84_options >> "$(env_file_of "$NAME" openmrs-db)"
     set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
     run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
     assert_success
@@ -341,7 +341,7 @@ EOF
 @test "on 8.4, initialize imports a dump without binlogs; the next start has binary logging on" {
     NAME="$(instance)"
     create_instance "$NAME" --services=openmrs-db
-    cat "$REPO_ROOT/services/openmrs-db/mysql-8.4.env" >> "$(env_file_of "$NAME" openmrs-db)"
+    mysql_84_options >> "$(env_file_of "$NAME" openmrs-db)"
     set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
     set_env_value "$NAME" openmrs-db OPENMRS_DB_OPT_log_bin mysql-bin
     write_tiny_dump out.sql
@@ -364,7 +364,7 @@ EOF
 @test "on 8.4, initialize imports with a 2G redo log, no doublewrite, no flush per commit and the change buffer on; the next start has the defaults" {
     NAME="$(instance)"
     create_instance "$NAME" --services=openmrs-db
-    cat "$REPO_ROOT/services/openmrs-db/mysql-8.4.env" >> "$(env_file_of "$NAME" openmrs-db)"
+    mysql_84_options >> "$(env_file_of "$NAME" openmrs-db)"
     set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
     set_env_value "$NAME" openmrs-db OPENMRS_DB_OPT_innodb_flush_log_at_trx_commit 1
     # The dump records the importing server's settings.
@@ -388,7 +388,7 @@ EOF
 
 # What the 8.4 server's strict mode does to the zero-date row once it is loaded.
 @test "on 8.4, a restored zero date can't be written back or newly inserted, but other columns update" {
-    local src set_file="$REPO_ROOT/services/openmrs-db/mysql-8.4.env"
+    local src
     src="$(res src56)"
     start_source_db "$src"
     docker exec "$src" mysql -h127.0.0.1 -uroot -popenmrs openmrs -e "
@@ -398,7 +398,7 @@ EOF
     MYSQL_PASSWORD=openmrs "$UTILS/backup-mysqldump.sh" --container="$src" --output=out.sql 2>/dev/null
     NAME="$(instance)"
     create_instance "$NAME" --services=openmrs-db
-    cat "$set_file" >> "$(env_file_of "$NAME" openmrs-db)"
+    mysql_84_options >> "$(env_file_of "$NAME" openmrs-db)"
     set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
     run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
     assert_success

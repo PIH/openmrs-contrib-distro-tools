@@ -5,6 +5,10 @@ and the one-shot `openmrs-db-accounts` that keeps the declared MySQL accounts in
 in the instance's `openmrs-db.env`; defaults are in [`env.defaults`](env.defaults). With the `backups`
 service, each backup run dumps the `openmrs` database (and any in `OPENMRS_DB_BACKUP_EXTRA_DATABASES`) into `openmrs-db.sql.7z` ([Backups](../../docs/backups.md)).
 
+The scripts behind it are the MySQL toolkit's, in [`utils/lib/mysql/`](../../utils/lib/mysql/), shared with any
+other MySQL service; this directory holds openmrs-db's compose file, restore overlays and the thin
+files that pass them its settings ([A MySQL service](../../docs/services.md#a-mysql-service-the-toolkit-in-utilslibmysql)).
+
 | Variable | Default | |
 |---|---|---|
 | `OPENMRS_DB_IMAGE_NAME`, `OPENMRS_DB_IMAGE_TAG` | `mysql`, `5.6` | any MySQL or MariaDB image. After a physical restore, the tag should still match the version the backup came from |
@@ -60,9 +64,16 @@ logging is off, the server can't delete the binlogs it already has.
 
 ## MySQL 8.4
 
-To run on MySQL 8.4, add the lines of [`mysql-8.4.env`](mysql-8.4.env) to the instance's `openmrs-db.env`
-with `OPENMRS_DB_IMAGE_TAG=8.4` (the default stays `5.6`). It is the one copy of the 8.4 option set:
-the tests and the Puppet module take it from there. Why each option:
+To run on MySQL 8.4, set `OPENMRS_DB_IMAGE_TAG=8.4` in the instance's `openmrs-db.env` (the default
+stays `5.6`) and add the options in [`utils/lib/mysql/8.4.options`](../../utils/lib/mysql/8.4.options),
+prefixed `OPENMRS_DB_OPT_`:
+
+```sh
+sed -n 's/^[a-z]/OPENMRS_DB_OPT_&/p' tools/utils/lib/mysql/8.4.options >> openmrs-db.env
+```
+
+That file is the one copy of the 8.4 option set, for any MySQL service: the tests take it from there,
+and Puppet's tests check its own copies against it. Why each option:
 
 - `character_set_server`, `collation_server`: `utf8mb3` and `utf8mb3_general_ci`, which is what 5.6's
   `utf8` and `utf8_general_ci` are. 8.4's own default is `utf8mb4`, which would mix with OpenMRS's `utf8mb3` data in joins and temporary tables.
@@ -81,7 +92,7 @@ Not set: `mysql_native_password` (not loaded in 8.4; accounts use `caching_sha2_
 
 Binary logging stays at 8.4's default: on, with a 30-day expiry. `binlog_expire_logs_seconds` replaces
 `expire_logs_days`, which 8.4 no longer has; set `OPENMRS_DB_OPT_binlog_expire_logs_seconds` per
-instance to change that server's expiry. [`mysql-accounts.sh`](scripts/mysql-accounts.sh) needs no change on 8.4:
+instance to change that server's expiry. [`accounts.sh`](../../utils/lib/mysql/accounts.sh) needs no change on 8.4:
 it creates accounts with `CREATE USER ... IDENTIFIED BY`, which uses the server's default plugin.
 
 ## MySQL accounts
@@ -102,8 +113,10 @@ declaration missing a value changes nothing; anything else wrong fails with MySQ
 way its log (`pihx <name> logs openmrs-db-accounts`) says why. Accounts that aren't declared, and the
 same user's accounts for other hosts, are left alone: removing one is up to you. `root` and the
 OpenMRS account (`OPENMRS_DB_USER`) can't be declared: their passwords are the instance's own
-(`OPENMRS_DB_*`). If it fails, so do `start` and `update`, naming it, and a lock-holding `run-service`
-(petl) doesn't run.
+(`OPENMRS_DB_*`): PETL, for one, has an account of its own (`PETL_MYSQL_USER='petl'`). If it fails,
+so do `start` and `update`, naming it, and a lock-holding `run-service` (petl) doesn't run. The work
+is done by the MySQL toolkit's [`ensure-accounts.sh`](../../utils/lib/mysql/ensure-accounts.sh), told
+openmrs-db's prefix (`OPENMRS_DB_ACCOUNT_`).
 
 A service's account belongs in that service's own `with-openmrs-db.yaml`, from values in its own env
 file, as [petl's](../petl/with-openmrs-db.yaml) is: only `openmrs-db-accounts` sees it, and changing
