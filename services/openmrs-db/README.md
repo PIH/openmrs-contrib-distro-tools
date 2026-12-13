@@ -186,8 +186,8 @@ by its owner only (a database's errors can quote rows).
 ([Initializing an instance](../../docs/restore.md)). After a physical restore the source's accounts
 are reset to the instance's. A MySQL Shell dump (`.mysqlsh`) loads only into MySQL 5.7 or later,
 with the load's buffer pool and threads sized from `OPENMRS_DB_MEMORY_LIMIT`, and its routines,
-triggers and views of an account the instance lacks (or of `root@localhost`) handed to
-`OPENMRS_DB_USER` ([MySQL Shell dumps](../../docs/restore.md#mysql-shell-dumps)).
+triggers and views of an account the instance lacks (and on MySQL 8 its routines and triggers of
+`root@localhost`) handed to `OPENMRS_DB_USER` ([MySQL Shell dumps](../../docs/restore.md#mysql-shell-dumps)).
 `pihx <name> openmrs-db restore-progress`, in a second terminal while `initialize` runs, prints every
 30 seconds how far it has got: how much of a `.sql.7z` or `.sql.zip` has been extracted, how much
 of a dump MySQL has read (like `pv`; of the compressed file

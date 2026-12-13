@@ -6,18 +6,19 @@
 # Why: the entrypoint imports as root, and a dump taken with --strip-definers has no DEFINER
 # clauses, so root becomes the definer of everything the dump creates. From MySQL 8.0.16 an account
 # without SYSTEM_USER can't drop or replace an object whose definer has it, and OpenMRS's Liquibase
-# re-creates its routines at every start, as the instance's account. MySQL 5.6 and MariaDB have no
-# such rule, so there is nothing to do on them. Only root@localhost's objects change hands, and only
-# in the instance's database: the account has no privileges in any other database a dump holds.
-# Without HAND_OVER_ORPHANED_DEFINERS, views are left alone: replacing a view root defined works.
+# re-creates its routines at every start, as the instance's account. MySQL 5.x and MariaDB have no
+# such rule, so root@localhost's objects stay as they are there. Only root@localhost's routines and
+# triggers change hands, and only in the instance's database: the account has no privileges in any
+# other database a dump holds. Views root defined are left alone: replacing one works, and it keeps
+# root's access (e.g. to another schema), which it would lose.
 #
 # HAND_OVER_ORPHANED_DEFINERS=1 (mysqlsh-load.sh sets it): also hands over the routines, triggers
-# and views whose definer is an account the server doesn't have (none in mysql.user), views
-# included. A MySQL Shell dump keeps the source's definers, and an object whose definer doesn't
-# exist fails when it runs ("The user specified as a definer does not exist"): a function when
-# called, a trigger on every insert into its table, a view when selected from. Unset, as for a
-# mysqldump import: a dump taken with --strip-definers has no such definers, and one taken without
-# keeps its objects as they were.
+# and views whose definer is an account the server doesn't have (none in mysql.user), on 5.7 too
+# (not MariaDB, which a MySQL Shell load refuses). A MySQL Shell dump keeps the source's definers,
+# and an object whose definer doesn't exist fails when it runs ("The user specified as a definer
+# does not exist"): a function when called, a trigger on every insert into its table, a view when
+# selected from. Unset, as for a mysqldump import: a dump taken with --strip-definers has no such
+# definers, and one taken without keeps its objects as they were.
 #
 # It dumps those routines and triggers (no tables, no rows), names the account as their definer
 # (root may name any), and loads them back; each view is altered in place, with its algorithm,
@@ -50,22 +51,32 @@ as_root() { # <mysql|mysqldump> [args...]
 
 # MariaDB has no such rule either; its 11.x images have only the mariadb client, no mysql.
 command -v mysql > /dev/null || exit 0
+orphans=false
+[ "${HAND_OVER_ORPHANED_DEFINERS:-}" = 1 ] && orphans=true
+# root@localhost's routines and triggers change hands only where the SYSTEM_USER rule is (8.x).
+# A missing definer fails on 5.7 too, so orphaned ones change hands there as well. MariaDB: nothing
+# (a MySQL Shell load refuses it).
+root_rule=true
 case "$(as_root mysql -N -e 'SELECT VERSION()')" in
-    5.* | *MariaDB*) exit 0 ;;
+    *MariaDB*) exit 0 ;;
+    5.*) $orphans || exit 0; root_rule=false ;;
 esac
 
 db=$MYSQL_DATABASE
-orphans=false
-[ "${HAND_OVER_ORPHANED_DEFINERS:-}" = 1 ] && orphans=true
 
-# Which definers change hands, as an SQL condition on a `definer` column ('user@host'). Compared
-# in one character set and binary collation: information_schema's and mysql.user's differ.
-if $orphans; then
-    handed="(definer = 'root@localhost'
-             OR CONVERT(definer USING utf8mb4) COLLATE utf8mb4_bin NOT IN
-                (SELECT CONVERT(CONCAT(user, '@', host) USING utf8mb4) COLLATE utf8mb4_bin FROM mysql.user))"
+# Which definers change hands, as SQL conditions on a `definer` column ('user@host'). An orphan is
+# compared in one character set and binary collation: information_schema's and mysql.user's differ.
+# Views change hands only when orphaned: one root@localhost defined can be replaced by the account,
+# and keeps root's access (e.g. to another schema), which it would lose.
+root_definer="definer = 'root@localhost'"
+orphaned="CONVERT(definer USING utf8mb4) COLLATE utf8mb4_bin NOT IN
+            (SELECT CONVERT(CONCAT(user, '@', host) USING utf8mb4) COLLATE utf8mb4_bin FROM mysql.user)"
+if $orphans && $root_rule; then
+    handed="($root_definer OR $orphaned)"
+elif $orphans; then
+    handed="$orphaned"
 else
-    handed="definer = 'root@localhost'"
+    handed="$root_definer"
 fi
 
 # The routines' and triggers' definers that change hands, one per line, as mysqldump writes them:
@@ -79,7 +90,7 @@ definers=$(as_root mysql -N -B -e "
 views=''
 if $orphans; then
     views=$(as_root mysql -N -B -e "
-        SELECT table_name FROM information_schema.views WHERE table_schema = '$db' AND $handed")
+        SELECT table_name FROM information_schema.views WHERE table_schema = '$db' AND $orphaned")
 fi
 [ -n "$definers" ] || [ -n "$views" ] || exit 0
 
@@ -87,16 +98,19 @@ if $orphans; then
     counts=$(as_root mysql -N -B -e "
         SELECT (SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = '$db' AND $handed)
              + (SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = '$db' AND $handed)
-             + (SELECT COUNT(*) FROM information_schema.views WHERE table_schema = '$db' AND $handed),
+             + (SELECT COUNT(*) FROM information_schema.views WHERE table_schema = '$db' AND $orphaned),
                (SELECT COUNT(DISTINCT definer) FROM (
                     SELECT definer FROM information_schema.routines WHERE routine_schema = '$db' AND $handed
                     UNION ALL SELECT definer FROM information_schema.triggers WHERE trigger_schema = '$db' AND $handed
-                    UNION ALL SELECT definer FROM information_schema.views WHERE table_schema = '$db' AND $handed) d
+                    UNION ALL SELECT definer FROM information_schema.views WHERE table_schema = '$db' AND $orphaned) d
                  WHERE definer <> 'root@localhost')")
     read -r count missing <<< "$counts"
-    echo "pihx-restore: Handing $count routines, triggers and views of $db to $MYSQL_USER (their" \
-        "definers: root@localhost, or one of $missing account(s) this server doesn't have), so they" \
-        "run and it can replace them."
+    whose="whose definer is one of $missing account(s) this server doesn't have"
+    if $root_rule; then
+        whose="root@localhost's routines and triggers, and those and views $whose"
+    fi
+    echo "pihx-restore: Handing $count routines, triggers and views of $db to $MYSQL_USER ($whose)," \
+        "so they run and it can replace them."
 else
     count=$(as_root mysql -N -e "
         SELECT (SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = '$db' AND $handed)

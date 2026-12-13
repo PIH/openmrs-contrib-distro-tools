@@ -15,14 +15,15 @@ setup() {
 cat > /dev/null
 printf "Please provide the password for 'root@db:3306': "
 echo "Loading DDL and Data from '/staging/dump' using 2 threads." >&2
+[ -z "${STUB_WARNINGS:-}" ] || echo "$STUB_WARNINGS warnings were reported during the load." >&2
 exit "${STUB_STATUS:-0}"
 STUB
     # The hand-over after the load (import/hand-routines-to-account.sh) asks mysql for the server's
-    # version: a 5.x server has nothing to hand over, so it ends there, whatever mysql client the
-    # host has or lacks.
+    # version: on MariaDB it has nothing to do, so it ends there, whatever mysql client the host has
+    # or lacks.
     cat > "$BATS_TEST_TMPDIR/bin/mysql" <<'STUB'
 #!/bin/sh
-echo 5.7.44
+echo 10.11.6-MariaDB
 STUB
     chmod +x "$BATS_TEST_TMPDIR/bin/mysqlsh" "$BATS_TEST_TMPDIR/bin/mysql"
 }
@@ -40,7 +41,7 @@ run_load() { # <redirections>
 @test "the line after mysqlsh's password prompt starts a line of its own" {
     run_load '2>/dev/null'
     assert_line '[exit 0]'
-    assert_line --regexp '^pihx-restore: Loaded in [0-9]+ min$'
+    assert_line --regexp '^pihx-restore: Loaded in [0-9]+ s$'
 }
 
 @test "a failed load ends the prompt's line, and says so on stderr" {
@@ -50,4 +51,19 @@ run_load() { # <redirections>
     STUB_STATUS=1 run_load '2>&1 >/dev/null'
     assert_line "pihx-restore: error: util.loadDump failed; MySQL Shell's messages are in this container's log"
     assert_line '[exit 1]'
+}
+
+@test "loadDump's warning count is one line of its own, and no line without one" {
+    STUB_WARNINGS=3 run_load '2>/dev/null'
+    assert_line '[exit 0]'
+    assert_line "pihx-restore: util.loadDump reported 3 warning(s); MySQL Shell's messages are in this container's log"
+    run_load '2>/dev/null'
+    assert_line '[exit 0]'
+    refute_line --partial 'warning'
+}
+
+@test "MySQL Shell's output stays in the log" {
+    STUB_WARNINGS=0 run_load '2>/dev/null'
+    assert_line --partial "Loading DDL and Data from '/staging/dump' using 2 threads."
+    assert_line --partial "0 warnings were reported during the load."
 }

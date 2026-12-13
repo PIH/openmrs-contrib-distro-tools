@@ -220,21 +220,28 @@ the rows of every table at its end (`analyzeTables`), as
 [`analyze-tables.sh`](#from-mysql-56-to-84) does after a `.sql` import. `initialize` prints the
 loader's own lines and keeps MySQL Shell's output, which can quote rows, in
 `initialize-load-mysqlsh-dump.log` in the instance directory, readable by its owner only.
+`util.loadDump` loads each data file with `LOAD DATA ... REPLACE`: a row whose key is already in the
+table replaces it, and a value cut to fit its column is a warning, not an error. `initialize` prints
+how many warnings there were (`load-mysqlsh-dump: util.loadDump reported <n> warning(s) ...`); the
+warnings themselves are in the log. The load's last line says how long it took, the check and the
+definers' hand-over included.
 `pihx <name> openmrs-db restore-progress` shows how big `db-data` has grown, beside the size of the
 dump's rows.
 
 **Definers.** A `.sql` dump for a new instance is made with `--strip-definers`
 ([From MySQL 5.6 to 8.4](#from-mysql-56-to-84)); a MySQL Shell dump keeps each function's,
-procedure's, trigger's and view's definer. Those whose definer is `root@localhost`, or an account
-the instance doesn't have (e.g. the source's `openmrs@localhost`), would fail when run, or couldn't be
-replaced by the instance's account as OpenMRS's Liquibase does at every start. So after the load
-they are handed to `OPENMRS_DB_USER@'%'`, keeping their `SQL SECURITY` and each view's character set
+procedure's, trigger's and view's definer. Those whose definer is an account the instance doesn't
+have (e.g. the source's `openmrs@localhost`) would fail when run, on 5.7 as on 8.x; and on MySQL 8
+the functions, procedures and triggers whose definer is `root@localhost` couldn't be replaced by the
+instance's account, as OpenMRS's Liquibase does at every start. So after the load they are handed to
+`OPENMRS_DB_USER@'%'`, keeping their `SQL SECURITY` and each view's character set
 ([hand-routines-to-account.sh](../utils/lib/mysql/import/hand-routines-to-account.sh)), and
 `initialize` prints how many
 (`load-mysqlsh-dump: Handing <n> routines, triggers and views of openmrs to openmrs ...`). Objects
-whose definer the instance has keep it, and so do those of the other databases in the dump: there,
-one whose definer the instance lacks fails when run, so create that account on the instance or
-re-create the object with a definer it has.
+whose definer the instance has keep it, views that `root@localhost` defined included (the account
+can replace them, and they keep root's access), and so do those of the other databases in the dump:
+there, one whose definer the instance lacks fails when run, so create that account on the instance
+or re-create the object with a definer it has.
 
 **Disk space.** The [check](#disk-space) counts the dump as it is (twice, for a `.tar`), but the
 loaded database is several times larger: the data files are compressed, and the indexes are built

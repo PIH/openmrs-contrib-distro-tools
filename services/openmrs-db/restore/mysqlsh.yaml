@@ -89,8 +89,8 @@ services:
     environment:
       MYSQL_HOST: openmrs-db
       MYSQL_ROOT_PASSWORD: ${OPENMRS_DB_ROOT_PASSWORD:?OPENMRS_DB_ROOT_PASSWORD must be set}
-      # The schema whose routines, triggers and views defined by root@localhost or by an account the
-      # server lacks go to the instance's account after the load
+      # The schema whose routines, triggers and views defined by an account the server lacks (and
+      # routines and triggers root@localhost defined) go to the instance's account after the load
       # (utils/lib/mysql/import/hand-routines-to-account.sh says why).
       MYSQL_DATABASE: openmrs
       MYSQL_USER: ${OPENMRS_DB_USER:?OPENMRS_DB_USER must be set}

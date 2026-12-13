@@ -2,7 +2,8 @@
 # Runs in MYSQL_CLIENT_IMAGE (mysql:8.4, which has mysqlsh, mysql and mysqldump): loads a MySQL Shell
 # dump (util.dumpSchemas' directory), its data files checked first (zstd or gzip -t), into the
 # server at MYSQL_HOST with util.loadDump, as root, then hands the routines, triggers and views that
-# root@localhost or an account the server lacks defines to the service's account
+# an account the server lacks defines (and on 8.x root@localhost's routines and triggers) to the
+# service's account
 # (import/hand-routines-to-account.sh, mounted beside it as /hand-routines-to-account.sh, or found
 # next to this script). Run by a service's restore overlay, against a server started for the load.
 #
@@ -76,22 +77,38 @@ var options = {threads: parseInt(os.getenv("PIHX_THREADS")), deferTableIndexes: 
 if (os.getenv("PIHX_SCHEMA")) options.schema = os.getenv("PIHX_SCHEMA");
 util.loadDump(os.getenv("PIHX_DUMP_DIR"), options);
 '
+# MySQL Shell's output, both streams in one, is also copied to a file in this container, for the
+# warning count below (only the count is printed). In one stream, mysqlsh's password prompt
+# ("Please provide the password for ...: "), which it writes with no newline, is followed on its line
+# by its first message.
+mysqlsh_output=$(mktemp)
+trap 'rm -f "$mysqlsh_output"' EXIT
 load_status=0
 printf '%s\n' "$MYSQL_ROOT_PASSWORD" |
-    mysqlsh --js --passwords-from-stdin --uri "root@$MYSQL_HOST:$port" -e "$script" || load_status=$?
-# mysqlsh writes its password prompt ("Please provide the password for ...: ") to stdout with no
-# newline, and its other messages to stderr. Docker's log splits each stream into lines, so the next
-# line this container writes to stdout would continue the prompt's, and initialize, which shows only
-# lines that start with "pihx-restore: ", wouldn't show it. This ends the prompt's line.
+    mysqlsh --js --passwords-from-stdin --uri "root@$MYSQL_HOST:$port" -e "$script" 2>&1 |
+    tee "$mysqlsh_output" || load_status=$?
+# Docker's log splits the output into lines, so the next line this container writes to stdout would
+# continue the last one mysqlsh left open (the prompt's, if it wrote nothing else), and initialize,
+# which shows only lines that start with "pihx-restore: ", wouldn't show it. This ends that line.
 echo
 if [ "$load_status" -ne 0 ]; then
     echo "pihx-restore: error: util.loadDump failed; MySQL Shell's messages are in this container's log" >&2
     exit 1
 fi
+# util.loadDump loads each chunk with LOAD DATA ... REPLACE: a row whose key is already there
+# replaces it, and a value cut to fit its column is a warning, not an error. Its last lines count
+# the warnings ("<n> warnings were reported during the load."): that number is printed, never a
+# warning's text, which can quote a row. Nothing is printed if MySQL Shell words it otherwise.
+warnings=$(grep -o '[0-9][0-9]* warnings* were reported' "$mysqlsh_output" | tail -n 1 |
+    grep -o '^[0-9]*' || true)
+if [ -n "$warnings" ]; then
+    echo "pihx-restore: util.loadDump reported $warnings warning(s); MySQL Shell's messages are in" \
+        "this container's log"
+fi
 
-# The dump keeps its definers: root@localhost's objects are the instance account's to replace, and
-# those of an account the server doesn't have wouldn't run (hand-routines-to-account.sh says why).
-# Over TCP to MYSQL_HOST.
+# The dump keeps its definers: root@localhost's routines and triggers are the instance account's to
+# replace, and those of an account the server doesn't have wouldn't run (hand-routines-to-account.sh
+# says why). Over TCP to MYSQL_HOST.
 hand_over=/hand-routines-to-account.sh
 [ -f "$hand_over" ] || hand_over="$(dirname "$0")/import/hand-routines-to-account.sh"
 if ! MYSQL_PORT=$port HAND_OVER_ORPHANED_DEFINERS=1 bash "$hand_over"; then
@@ -100,4 +117,11 @@ if ! MYSQL_PORT=$port HAND_OVER_ORPHANED_DEFINERS=1 bash "$hand_over"; then
     exit 1
 fi
 
-echo "pihx-restore: Loaded in $(( ($(date +%s) - start) / 60 )) min"
+# The time from the start of the check to the end of the hand-over: seconds under a minute, then
+# minutes, rounded.
+seconds=$(( $(date +%s) - start ))
+if [ "$seconds" -lt 60 ]; then
+    echo "pihx-restore: Loaded in $seconds s"
+else
+    echo "pihx-restore: Loaded in $(( (seconds + 30) / 60 )) min"
+fi
