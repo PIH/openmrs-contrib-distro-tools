@@ -132,14 +132,14 @@ for _name in [n for n in vars(DestroyTest) if n.startswith("test_")]:
 
 
 class RestoreTextTest(unittest.TestCase):
-    def text(self, declared):
+    def text(self, declared, command="archive", replaced_images=None):
         inst = mock.Mock(dir=Path("/home/u/pihx/kz"), services=[])
         inst.name = "kz"
         with mock.patch.object(archive.os, "readlink", return_value="/tools"), \
                 mock.patch.object(Path, "is_symlink", return_value=True):
             return archive.restore_text(inst, "alpine", ["kz_db-data", "kz_sqlserver-data"], [],
-                                        Path("/home/u/pihx/kz.archive-x"), "now", "archive",
-                                        declared)
+                                        Path("/home/u/pihx/kz.archive-x"), "now", command,
+                                        declared, replaced_images)
 
     def test_a_removed_service_s_volume_is_explained(self):
         text = self.text(["kz_db-data"])
@@ -149,3 +149,54 @@ class RestoreTextTest(unittest.TestCase):
     def test_no_note_when_every_volume_is_declared_or_unknown(self):
         self.assertNotIn("removed before", self.text(["kz_db-data", "kz_sqlserver-data"]))
         self.assertNotIn("removed before", self.text(None))
+
+    def test_the_archive_and_destroy_texts_are_unchanged_by_the_replace_variant(self):
+        for command in ("archive", "destroy"):
+            self.assertEqual(self.text(["kz_db-data", "kz_sqlserver-data"], command), (
+                f"Archive of the pihx instance kz, taken by 'pihx kz {command}' at now.\n"
+                "It was /home/u/pihx/kz, with the volumes:\n"
+                "  kz_db-data  (kz_db-data.tar.gz)\n"
+                "  kz_sqlserver-data  (kz_sqlserver-data.tar.gz)\n"
+                "\n"
+                "To recreate kz from it, on a host with Docker, as its user (/home/u/pihx/kz and "
+                "the volumes\n"
+                "must not exist):\n"
+                "\n"
+                "  mkdir -m 700 /home/u/pihx/kz\n"
+                "  ln -s /tools /home/u/pihx/kz/tools\n"
+                "  docker volume create --label pihx.instance=kz kz_db-data\n"
+                "  docker run --rm -i --mount type=volume,source=kz_db-data,target=/v alpine \\\n"
+                "      tar -xzpf - --numeric-owner -C /v < /home/u/pihx/kz.archive-x/"
+                "kz_db-data.tar.gz\n"
+                "  docker volume create --label pihx.instance=kz kz_sqlserver-data\n"
+                "  docker run --rm -i --mount type=volume,source=kz_sqlserver-data,target=/v "
+                "alpine \\\n"
+                "      tar -xzpf - --numeric-owner -C /v < /home/u/pihx/kz.archive-x/"
+                "kz_sqlserver-data.tar.gz\n"
+                "  pihx kz start\n"))
+
+    def test_replace_restore_text(self):
+        text = self.text(None, "initialize --replace",
+                         {"kz_db-data": "db:5.6", "kz_sqlserver-data": None})
+        flat = " ".join(text.split())
+        steps = [
+            "pihx kz stop",
+            "docker volume rm kz_db-data kz_sqlserver-data",
+            "docker volume create --label pihx.instance=kz kz_db-data",
+            "tar -xzpf - --numeric-owner -C /v < /home/u/pihx/kz.archive-x/kz_db-data.tar.gz",
+            "docker volume create --label pihx.instance=kz kz_sqlserver-data",
+            "Put back every env file as it was before you changed it for the new source; the "
+            "copies here are from after that change",
+            "kz_db-data: db:5.6",
+            "kz_sqlserver-data: couldn't be told",
+            ".initialize-incomplete",
+            "pihx kz start",
+        ]
+        position = 0
+        for step in steps:
+            found = flat.find(step, position)
+            self.assertNotEqual(found, -1, f"{step!r} missing or out of order in:\n{text}")
+            position = found + len(step)
+        self.assertIn("initialize --replace", text)
+        self.assertNotIn("must not exist", text)
+        self.assertNotIn("mkdir", text)

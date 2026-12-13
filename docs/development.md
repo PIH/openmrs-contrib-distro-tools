@@ -12,8 +12,8 @@
   files), `envfile.py` (the env file format), `services.py` (manifests), `compose.py` (running
   Compose on an instance), `volumes.py` (the instance's external volumes, which it creates),
   `lock.py`, `script.py` (running a service's scripts) and `commands/` (`instance_cmds.py`,
-  `lifecycle.py`, `initialize.py`, `archive.py`, `destroy.py`, `summary.py`, `wait.py`,
-  `service_cmds.py`, `backups.py`), plus `images.py` (this repo's images, by content tag).
+  `lifecycle.py`, `initialize.py`, `replace.py`, `archive.py`, `destroy.py`, `summary.py`,
+  `wait.py`, `service_cmds.py`, `backups.py`), plus `images.py` (this repo's images, by content tag).
   One exception, by decision (TASKS-597): the core knows the `backups` service, because backing up
   is part of every instance's lifecycle rather than a product's. `commands/backups.py` has its
   commands, `volumes.py` names its volume (which `destroy` keeps and `archive` leaves out), and

@@ -342,7 +342,7 @@ assert_env_files_unchanged() {
     assert_success
     run jq -r '.services.petl.environment.PETL_MYSQL_OPTIONS' <<< "$output"
     # config prints a literal $ as $$
-    assert_output 'autoReconnect=true&sessionVariables=default_storage_engine%3DInnoDB&useUnicode=true&characterEncoding=UTF-8&useLegacyDatetimeCode=false&serverTimezone=$${user.timezone}'
+    assert_output 'autoReconnect=true&sessionVariables=default_storage_engine%3DInnoDB&useUnicode=true&characterEncoding=UTF-8&useLegacyDatetimeCode=false&allowPublicKeyRetrieval=true&serverTimezone=$${user.timezone}'
 }
 
 @test "petl needs PETL_MYSQL_PASSWORD" {

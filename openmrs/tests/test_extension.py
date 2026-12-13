@@ -223,6 +223,18 @@ class ModesTest(ExtensionTest):
         self.assertEqual([c[0][0] for c in self.compose_calls][:4],
                          ["pull", "build", "--profile", "up"])
 
+    def test_an_unfinished_initialize_refuses_start_and_update_with_modes(self):
+        self.make(**self.DISTRO)
+        instance_module.write_incomplete_marker(
+            instance_module.open(self.home, "kz", tools=TOOLS), None)
+        for argv in (("start", "--build"), ("start", "--dev"), ("update", "--build"),
+                     ("update", "--dev")):
+            with self.subTest(argv=argv):
+                status, _, err = self.openmrs_docker("kz", *argv)
+                self.assertEqual(status, 1)
+                self.assertIn("last initialize didn't finish", err)
+                self.assertEqual(self.compose_calls, [])
+
     def test_start_and_update_without_options_are_pihx_s(self):
         self.make()
         for command in ("start", "update"):

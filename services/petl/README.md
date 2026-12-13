@@ -54,7 +54,8 @@ openmrs-docker <name> run-service --pull petl
   `serverTimezone=${user.timezone}`, which PETL resolves to its JVM's zone, the instance's `TZ`.
   Keep `serverTimezone` if you change the options: without it, PETL's MySQL driver goes by the
   server's zone abbreviation, refusing some (e.g. `EDT`) and misreading others (`CST` as Chicago,
-  an hour off from Mexico City for part of the year).
+  an hour off from Mexico City for part of the year). `allowPublicKeyRetrieval=true`
+  lets the driver log in to MySQL 8.4's `caching_sha2_password` accounts without TLS; 5.6 ignores it.
 - **A MySQL reporting database:** only for an ETL with a MySQL reporting stage (apzu-etl):
   `PETL_MYSQL_REPORTING_DATABASE` is created and granted to PETL's account.
 - **Job history:** by default PETL keeps it in H2, in the `petl-data` volume. To keep it in SQL Server

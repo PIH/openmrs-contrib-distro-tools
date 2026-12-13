@@ -14,8 +14,8 @@ teardown() { common_teardown; }
         assert_output --partial "  $(basename "$script" .sh)"
     done
     # utils/lib/ holds helpers, not utilities.
-    refute_output --partial '  common'
-    refute_output --partial '  mysql'
+    refute_line '  common'
+    refute_line '  mysql'
 }
 
 @test "rejects an unknown script name" {

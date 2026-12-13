@@ -88,7 +88,7 @@ offers() { # <words...>
     assert_output ""
 }
 
-@test "use-tools, initialize --from and archive --to offer directories" {
+@test "use-tools, initialize --from and --archive-to and archive --to offer directories" {
     cd "$BATS_TEST_TMPDIR/dirs"
     run offers pihx alpha use-tools s
     assert_output "seed somewhere"
@@ -98,11 +98,15 @@ offers() { # <words...>
     assert_output "seed"
     run offers pihx alpha archive --to = so
     assert_output "somewhere"
+    run offers pihx alpha initialize --archive-to so
+    assert_output "somewhere"
+    run offers pihx alpha initialize --archive-to = so
+    assert_output "somewhere"
 }
 
 @test "options" {
     run offers pihx alpha initialize --
-    assert_output "--from --from-image --pull"
+    assert_output "--archive-to --from --from-image --no-archive --pull --replace"
     run offers pihx alpha initialize --from-image ''
     assert_output ""
     run offers pihx alpha config ''

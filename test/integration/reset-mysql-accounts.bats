@@ -64,6 +64,23 @@ in_volume() { # <volume> <sh command>
     assert_output 1
 }
 
+@test "reset-mysql-accounts also works on a MySQL 8.4 data directory" {
+    local db vol
+    db=$(res m84) vol=$(res m84data)
+    docker run -d --name "$db" -v "$vol:/var/lib/mysql" -e MYSQL_ROOT_PASSWORD=old -e MYSQL_DATABASE=openmrs \
+        -e MYSQL_USER=openmrs -e MYSQL_PASSWORD=old mysql:8.4 >/dev/null
+    wait_for_mysql "$db" root old 180
+    mysql_exec "$db" old "CREATE USER 'openmrs'@'localhost' IDENTIFIED BY 'legacy';"
+    docker rm -f "$db" >/dev/null
+    MYSQL_ROOT_PASSWORD=new-root MYSQL_PASSWORD=new-pw run "$UTILS/reset-mysql-accounts.sh" --volume="$vol" --image=mysql:8.4
+    assert_success
+    assert_output --partial "Set the password of openmrs@localhost"
+    docker run -d --name "$db" -v "$vol:/var/lib/mysql" mysql:8.4 >/dev/null
+    wait_for_mysql "$db" root new-root 180
+    run docker exec "$db" sh -c 'mysql -h127.0.0.1 -uopenmrs -pnew-pw -N -e "SELECT 1" 2>/dev/null'
+    assert_output 1
+}
+
 @test "reset-mysql-accounts leaves accounts with a host name alone, which the server ignores, and lists them" {
     # As on a legacy server: root@<its own host name>. MySQL images run with skip-name-resolve, so
     # the server never loads that account, and SET PASSWORD for it fails.

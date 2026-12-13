@@ -210,9 +210,13 @@ def instance_files(inst):
             and (p.name.endswith(".env") or p.name.endswith(".override.yaml"))]
 
 
-def restore_text(inst, image, names, files, folder, taken, command, declared=None):
+def restore_text(inst, image, names, files, folder, taken, command, declared=None,
+                 replaced_images=None):
     """RESTORE.txt. <declared>: the volumes the instance's services declare; any other archived
-    volume belonged to a service removed earlier, whose env file is gone."""
+    volume belonged to a service removed earlier, whose env file is gone. A replace archive
+    (<command> is REPLACE_COMMAND) gets its own text, from <replaced_images>."""
+    if command == REPLACE_COMMAND:
+        return replace_restore_text(inst, image, names, folder, taken, replaced_images)
     target = inst.dir.parent / inst.name
     leftover = [v for v in names if declared is not None and v not in declared]
     tools = inst.dir / "tools"
@@ -249,7 +253,54 @@ def restore_text(inst, image, names, files, folder, taken, command, declared=Non
     return "\n".join(lines)
 
 
-def write(inst, compose, image, names, dest, taken, command):
+REPLACE_COMMAND = "initialize --replace"
+UNKNOWN_IMAGE = "couldn't be told"
+
+
+def replace_restore_text(inst, image, names, folder, taken, replaced_images):
+    """RESTORE.txt of a replace archive. The instance still exists, so this says how to put the
+    archived volumes back into it, not how to recreate it. <replaced_images>: volume -> the image
+    it was last used with, or None when that couldn't be told."""
+    replaced_images = replaced_images or {}
+    lines = [
+        f"Archive of volumes of the pihx instance {inst.name}, replaced by 'pihx {inst.name} "
+        f"{REPLACE_COMMAND}' at {taken}.",
+        f"The instance is still {inst.dir}; only these volumes were replaced:",
+        *(f"  {v}  ({v}.tar.gz)" for v in names),
+        "",
+        f"To put them back into {inst.name}, on a host with Docker, as its user:",
+        "",
+        "1. Stop it:",
+        f"  pihx {inst.name} stop",
+        "",
+        "2. Remove the volumes that replaced them:",
+        f"  docker volume rm {' '.join(names)}",
+        "",
+        "3. Put the archived volumes back:",
+    ]
+    for v in names:
+        lines += [
+            f"  docker volume create --label {volumes.LABEL}={inst.name} {v}",
+            f"  docker run --rm -i --mount type=volume,source={v},target=/v {image} \\",
+            f"      tar -xzpf - --numeric-owner -C /v < {folder / f'{v}.tar.gz'}",
+        ]
+    lines += [
+        "",
+        "4. Put back every env file as it was before you changed it for the new source; the",
+        "   copies here are from after that change, so they hold the new source's settings.",
+        "   The volumes were last used with these images:",
+        *(f"     {v}: {replaced_images.get(v) or UNKNOWN_IMAGE}" for v in names),
+        "",
+        f"5. Remove {inst.dir / instance_module.INCOMPLETE_MARKER}, if it is there.",
+        "",
+        "6. Start it:",
+        f"  pihx {inst.name} start",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write(inst, compose, image, names, dest, taken, command, replaced_images=None):
     """Fills <dest> (made, space checked) with the archive of <names>; refuses if the instance is
     running, and on any failure discards what it wrote. Returns its size in KiB."""
     try:
@@ -266,7 +317,7 @@ def write(inst, compose, image, names, dest, taken, command):
             except compose_module.ComposeError:
                 declared = None
             out.write(restore_text(inst, image, names, files, dest.path, taken, command,
-                                   declared).encode())
+                                   declared, replaced_images).encode())
     except BaseException:
         dest.discard()
         raise

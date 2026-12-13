@@ -119,6 +119,22 @@ without_accounts() { # <fingerprint file>
     assert_success
 }
 
+@test "--host reads a MySQL 8.4 with the default client, which is also what reads the 5.6 above" {
+    local db port
+    db=$(res host84)
+    docker run -d --name "$db" -p 127.0.0.1::3306 -e MYSQL_ROOT_PASSWORD=openmrs -e MYSQL_DATABASE=openmrs mysql:8.4 >/dev/null
+    wait_for_mysql "$db" root openmrs 180
+    port=$(docker port "$db" 3306 | head -1 | cut -d: -f2)
+    MYSQL_PASSWORD=openmrs "$UTILS/fingerprint.sh" --container="$db" --output=c.txt
+    MYSQL_PASSWORD=openmrs "$UTILS/fingerprint.sh" --host=127.0.0.1 --port="$port" --output=h.txt
+    run diff c.txt h.txt
+    assert_success
+    run grep "^version 8\.4\." h.txt
+    assert_success
+    run grep "^openmrs tables=" h.txt
+    assert_success
+}
+
 @test "--db-volume refuses while a container is using the volume" {
     run "$UTILS/fingerprint.sh" --db-volume="$SRC_DB-data"
     assert_failure

@@ -46,6 +46,17 @@ biometrics_backup() { # <volume> [docker run args...] --
         --entrypoint bash "$IMAGE" /backup.sh
 }
 
+# Waits (up to 30 s) until the writer container <name> holds its lock: it touches /tmp/locked
+# once its BEGIN EXCLUSIVE has run.
+wait_for_lock() { # <name>
+    local i
+    for i in $(seq 60); do
+        docker exec "$1" test -f /tmp/locked 2>/dev/null && return 0
+        sleep 0.5
+    done
+    fail "$1 never took its lock"
+}
+
 # A volume holding biometrics.db in <journal mode> (default WAL, as Neurotechnology's library may
 # keep it), with a user_version and a blob like a template, owned by the image's user.
 make_biometrics_volume() { # <volume> [journal mode]
@@ -100,10 +111,12 @@ make_biometrics_volume() { # <volume> [journal mode]
     # Rollback-journal mode, SQLite's default, where a writer blocks readers (in WAL it doesn't).
     make_biometrics_volume "$vol" DELETE
     mkdir out
-    # A writer holding an exclusive lock for 4 seconds, as the server would during an enrollment.
+    # A writer holding an exclusive lock, as the server would during an enrollment: for 10 seconds,
+    # so a slow start of the backup's container still finds it held.
     docker run -d --name "$(res writer)" -v "$vol:/d" --user 9000:9000 --entrypoint sqlite3 "$IMAGE" \
-        /d/biometrics.db "BEGIN EXCLUSIVE;" "INSERT INTO subjects VALUES ('p3', x'01');" ".shell sleep 4" "COMMIT;" >/dev/null
-    sleep 1
+        /d/biometrics.db "BEGIN EXCLUSIVE;" "INSERT INTO subjects VALUES ('p3', x'01');" \
+        ".shell touch /tmp/locked; sleep 10" "COMMIT;" >/dev/null
+    wait_for_lock "$(res writer)"
     run biometrics_backup "$vol" -e BIOMETRICS_BACKUP_LOCK_TIMEOUT_MS=500 --
     assert_failure
     assert_output --partial 'database is locked'
@@ -112,8 +125,9 @@ make_biometrics_volume() { # <volume> [journal mode]
     # Waiting long enough, it copies the writer's committed row too.
     docker wait "$(res writer)" >/dev/null
     docker run -d --name "$(res writer2)" -v "$vol:/d" --user 9000:9000 --entrypoint sqlite3 "$IMAGE" \
-        /d/biometrics.db "BEGIN EXCLUSIVE;" "INSERT INTO subjects VALUES ('p4', x'02');" ".shell sleep 3" "COMMIT;" >/dev/null
-    sleep 1
+        /d/biometrics.db "BEGIN EXCLUSIVE;" "INSERT INTO subjects VALUES ('p4', x'02');" \
+        ".shell touch /tmp/locked; sleep 3" "COMMIT;" >/dev/null
+    wait_for_lock "$(res writer2)"
     run biometrics_backup "$vol" --
     assert_success
     run docker run --rm -v "$BATS_TEST_TMPDIR/out:/o" --entrypoint bash "$IMAGE" -c \

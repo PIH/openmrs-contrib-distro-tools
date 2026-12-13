@@ -491,6 +491,39 @@ in_volume() { # <volume> <sh command>
     assert_output --partial "$NAME is busy: initialize (pid"
 }
 
+@test "openmrs-db restore-progress says at once what it watches; with no restore, whether openmrs-db runs" {
+    create_light ''
+    # It runs until Ctrl-C: timeout ends it.
+    run timeout 6 "$BIN/pihx" "$NAME" openmrs-db restore-progress 2
+    assert_line --index 0 "Watching $NAME's openmrs-db restore every 2s (Ctrl-C to stop)."
+    assert_line --partial "nothing of openmrs-db's restore is running"
+    "$BIN/pihx" "$NAME" start >/dev/null 2>&1
+    run timeout 6 "$BIN/pihx" "$NAME" openmrs-db restore-progress 2
+    assert_line --partial 'openmrs-db is running: no restore step is'
+}
+
+@test "openmrs-db restore-progress estimates the time left from the recent rate, so a slowdown shows" {
+    create_light ''
+    "$BIN/pihx" "$NAME" start >/dev/null 2>&1
+    docker exec "$NAME-openmrs-db" sh -c 'mkdir -p /docker-entrypoint-initdb.d
+        head -c 209715200 /dev/zero > /docker-entrypoint-initdb.d/dump.sql'
+    # Watching from the start, every second, the time left from the last 2 s.
+    timeout 12 "$BIN/pihx" "$NAME" openmrs-db restore-progress 1 2 > progress.txt 2>&1 &
+    sleep 2
+    # The 200 MiB "dump" read as MySQL's import would: 20 MiB/s for 4 s, then 1 MiB/s.
+    docker exec -d "$NAME-openmrs-db" sh -c '{
+            for i in 1 2 3 4; do dd bs=1048576 count=20 of=/dev/null 2>/dev/null; sleep 1; done
+            while :; do dd bs=1048576 count=1 of=/dev/null 2>/dev/null; sleep 1; done
+        } < /docker-entrypoint-initdb.d/dump.sql'
+    wait
+    run cat progress.txt
+    assert_line --regexp 'dump import: .* of 200M read \([0-9]+%\)'
+    # At the end, about 1 MiB/s over the last 2 s: about 2 minutes left. The average since the
+    # first reading, mostly at 20 MiB/s, would say 0m.
+    run bash -c "grep ' left$' progress.txt | tail -1"
+    assert_output --regexp 'about [1-9][0-9]*m left$'
+}
+
 @test "a service's commands are listed, and an unknown one is refused" {
     "$BIN/pihx" "$NAME" create --services=openmrs-db,openmrs >/dev/null
     run "$BIN/pihx" "$NAME" openmrs-db

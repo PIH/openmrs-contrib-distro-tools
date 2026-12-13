@@ -75,6 +75,10 @@ EXPECTED_SUMMARY=$'[dhis2-db]\nflyway 2.43.0.1\nrows datavalue 3'
     run "$BIN/pihx" "$NAME" summary
     assert_success
     assert_output "$EXPECTED_SUMMARY"
+    # The restore analyzed the tables: without it, reltuples is -1 (never counted) until autovacuum
+    # gets there, which it doesn't for 3 rows.
+    run docker exec "$NAME-dhis2-db" psql -U dhis -d dhis -tAc "SELECT reltuples FROM pg_class WHERE relname = 'datavalue'"
+    assert_output 3
 }
 
 @test "initialize restores a .sql.7z archive" {

@@ -67,6 +67,16 @@ writes the connection settings (`OMRS_CONFIG_CONNECTION_*`, from `OPENMRS_DB_*`)
 into the existing file, overriding what's there; anything else in the file is left alone. For
 that, see [`runtime-properties`](../../docs/utilities.md).
 
+## Connecting to MySQL 8.4
+
+MySQL 8.4 accounts use `caching_sha2_password`, and Connector/J can only log in to one over a
+connection without TLS if it may fetch the server's public key. `OPENMRS_DB_CONNECTION_EXTRA_ARGS`
+(default `&allowPublicKeyRetrieval=true`) reaches the container as `OMRS_CONFIG_CONNECTION_EXTRA_ARGS`,
+which openmrs-core appends to the image's own JDBC URL arguments (it must start with `&`). It also
+applies to a restored or existing data directory, since the 2.8.11+ start rewrites the connection
+settings in the existing runtime properties file. It is harmless on MySQL 5.6. To change it, set
+`OPENMRS_DB_CONNECTION_EXTRA_ARGS` in `openmrs.env`.
+
 ## Restoring and summarizing
 
 `initialize` restores `openmrs-data` from the entries `openmrs.7z`, `.tar.gz`, `.tgz`, `.tar`, `.zip`

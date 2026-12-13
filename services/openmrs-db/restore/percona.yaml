@@ -1,7 +1,8 @@
 # initialize, openmrs-db.percona/ or an archive of one (.7z, .zip, .tar.gz, .tgz, .tar): extracts
 # the backup into percona-staging (a legacy flat percona.7z, or one <name>-percona/ directory),
-# prepares it if it isn't already (innobackupex --apply-log; legacy nightly backups are), and
-# copies it into db-data. The manifest runs reset-accounts.yaml after it.
+# prepares it if it isn't already (legacy nightly backups are), and copies it into db-data, with the
+# XtraBackup restore/prepare chose for the backup's MySQL version, once it checked that the instance
+# runs the same. The manifest runs reset-accounts.yaml after it.
 
 services:
   extract-percona-backup:
@@ -34,8 +35,11 @@ services:
         mv "$$ROOT" /staging/backup
 
   restore-mysql-volume:
-    image: ${PERCONA_IMAGE:?PERCONA_IMAGE must be set}
+    # restore/prepare chose it for the backup's MySQL version: XtraBackup 2.4 (innobackupex) for
+    # 5.6, 8.4 (xtrabackup) for 8.4. As root, as 2.4 runs: 8.4's image has a user of its own.
+    image: ${OPENMRS_DB_PERCONA_IMAGE:?OPENMRS_DB_PERCONA_IMAGE must be set (restore/prepare sets it)}
     container_name: ${SERVICE_NAME}-restore-mysql-volume
+    user: "0"
     depends_on:
       extract-percona-backup:
         condition: service_completed_successfully
@@ -47,14 +51,26 @@ services:
       - -c
       - |
         set -e
-        # innobackupex's own output is long; it's shown only if a step fails.
-        run() { "$$@" > /tmp/innobackupex.log 2>&1 || { cat /tmp/innobackupex.log; exit 1; }; }
-        if grep -q "backup_type = full-backuped" /staging/backup/xtrabackup_checkpoints; then
-            echo "Preparing the backup (innobackupex --apply-log)"
-            run innobackupex --apply-log /staging/backup
+        # XtraBackup's own output is long; it's shown only if a step fails.
+        run() { "$$@" > /tmp/xtrabackup.log 2>&1 || { cat /tmp/xtrabackup.log; exit 1; }; }
+        prepared=true
+        grep -q "backup_type = full-backuped" /staging/backup/xtrabackup_checkpoints && prepared=false
+        if command -v innobackupex >/dev/null; then
+            if ! $$prepared; then
+                echo "Preparing the backup (innobackupex --apply-log)"
+                run innobackupex --apply-log /staging/backup
+            fi
+            echo "Copying the backup into db-data (innobackupex --copy-back)"
+            run innobackupex --copy-back --datadir=/var/lib/mysql /staging/backup
+        else
+            if ! $$prepared; then
+                echo "Preparing the backup (xtrabackup --prepare)"
+                run xtrabackup --prepare --target-dir=/staging/backup
+            fi
+            echo "Copying the backup into db-data (xtrabackup --copy-back)"
+            run xtrabackup --copy-back --target-dir=/staging/backup --datadir=/var/lib/mysql
         fi
-        echo "Copying the backup into db-data (innobackupex --copy-back)"
-        run innobackupex --copy-back --datadir=/var/lib/mysql /staging/backup
+        # 999:999 is the mysql user in the official mysql images (5.6 and 8.4).
         chown -R 999:999 /var/lib/mysql
 
 volumes:

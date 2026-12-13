@@ -56,3 +56,12 @@ teardown() { common_teardown; }
     assert_failure
     assert_output --partial 'already exists'
 }
+
+@test "convert-percona-backup refuses a backup from a MySQL it has no XtraBackup for, before creating its output" {
+    mkdir in
+    echo 'server_version = 8.0.36' > in/xtrabackup_info
+    run "$UTILS/convert-percona-backup.sh" --backup-dir=in --output-dir=out
+    assert_failure
+    assert_output --partial 'MySQL 8.0.36'
+    assert [ ! -e out ]
+}
