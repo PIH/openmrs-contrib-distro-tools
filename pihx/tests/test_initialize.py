@@ -352,7 +352,8 @@ class InitializeCommandTest(InitializeTest):
         self.assertIn("db: restore/finish failed (exit 1)", err)
         self.assertEqual(db_env.read_text(), before)
         self.assertFalse((self.home / "kz" / "new.env").exists())
-        self.assertIn(("down",), self.compose_calls)
+        # Not the services' own stop_grace_period: a database still importing would wait it out.
+        self.assertEqual(self.compose_calls[-1], ("down", "--timeout", "10"))
 
     def test_a_volume_left_after_a_failure_is_named_with_the_command_to_remove_it(self):
         write(self.tools / "services" / "db" / "restore" / "finish", "")

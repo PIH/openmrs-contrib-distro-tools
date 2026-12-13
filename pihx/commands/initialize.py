@@ -755,7 +755,11 @@ def execute_restore(inst, restore):
             logs = restore.compose.run("logs", "--tail=20", check=False, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, text=True)
             sys.stderr.write(logs.stdout or "")
-        restore.compose.run("down", check=False, stdout=subprocess.DEVNULL,
+        # Compose's 10 s, not a service's own stop_grace_period (openmrs-db's restore gives its
+        # server an hour to stop after an import): what it made is removed next, and a database
+        # still importing doesn't stop on SIGTERM (the image's entrypoint script is PID 1), so the
+        # whole period would be waited out.
+        restore.compose.run("down", "--timeout", "10", check=False, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
         # Only volumes shown to be new: the restore's own (refused above if they existed), the
         # external ones it created, and those a successful listing finds that the one before

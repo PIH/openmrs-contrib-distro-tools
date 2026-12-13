@@ -995,7 +995,7 @@ class ReplaceFlowTest(test_initialize.InitializeCommandTest):
             status, _, err = self.replace("kz", "replace")
         self.assertEqual(status, 130, err)
         # The cleanup ran: the restore's containers and new volumes are removed.
-        self.assertIn(("down",), self.compose_calls)
+        self.assertIn(("down", "--timeout", "10"), self.compose_calls)
         self.assertNotIn("kz_db-data", self.volumes)
         self.assertTrue(self.marker.exists())
         self.assertEqual(signal.getsignal(signal.SIGTERM), original)

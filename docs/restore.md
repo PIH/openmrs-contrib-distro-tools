@@ -386,7 +386,8 @@ step runs there.
 After the import, `initialize` stops the restored server with up to an hour to finish
 (`stop_grace_period` in the restore overlays), not Compose's default 10 seconds: the import's settings
 last until that server stops, and without the doublewrite buffer a page cut off mid-write by a kill
-can't be repaired.
+can't be repaired. A failed restore is cleaned up with the 10 seconds: its volumes are removed anyway,
+and a server still importing ignores the stop signal, so the hour would be waited out.
 
 The buffer pool is the instance's own `innodb_buffer_pool_size`; a bigger one still
 helps (4G: 5.6 168 s, 8.4 243 s, with or without the change buffer). 8.4 stays about 1.4
