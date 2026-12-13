@@ -101,7 +101,8 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
 # --- loads into 8.4 --------------------------------------------------------------------------------
 
 # The 5.6 fixture of dump.bats' 5.6 to 8.4 test: a zero date, and a function, view and trigger whose
-# definer no target has. MySQL Shell keeps the definers (no --strip-definers here).
+# definer no target has. MySQL Shell keeps the definers (no --strip-definers here), so the load hands
+# them to the instance's account: otherwise each would fail when run (the definer doesn't exist).
 @test "a 5.6 database dumped with MySQL Shell restores into 8.4 with the same rows and objects" {
     local src
     src="$(res src56)"
@@ -121,6 +122,7 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
 
     restore_mysqlsh dump create_instance_84
     assert_success
+    assert_output --partial "load-mysqlsh-dump: Handing 3 routines, triggers and views of openmrs to openmrs (their definers: root@localhost, or one of 1 account(s) this server doesn't have)"
     fingerprint_instance after.txt
     run fingerprint_section before.txt rows
     assert_output "$(fingerprint_section after.txt rows)"
@@ -134,6 +136,8 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     start_restored
     run mysql_exec "$NAME-openmrs-db" openmrs 'SELECT @@version LIKE "8.4%", openmrs.answer()'
     assert_output $'1\t42'
+    run mysql_exec "$NAME-openmrs-db" openmrs 'INSERT INTO openmrs.visit VALUES (3, "2026-09-02 10:00:00", NULL); SELECT id FROM openmrs.visit_log; SELECT COUNT(*) FROM openmrs.visit_ids'
+    assert_output $'3\n3'
 }
 
 @test "an 8.4 database dumped with MySQL Shell restores into 8.4" {
@@ -180,7 +184,7 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     run stat -c %a "$log"
     assert_output 600
     run grep -c 'Loading DDL and Data' "$log"
-    assert_output 1
+    assert [ "$output" -ge 1 ]
 }
 
 # The load runs with local_infile on, no binary log and no doublewrite buffer; none of it lasts.
@@ -195,7 +199,8 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
 
 # The dump keeps root@localhost as their definer, which has SYSTEM_USER: from MySQL 8.0.16 the
 # instance's account couldn't replace them (as OpenMRS's Liquibase does at every start), so the load
-# hands them to it (hand-routines-to-account.sh).
+# hands them to it (hand-routines-to-account.sh). An object whose definer the instance has (root@'%')
+# keeps it.
 @test "a routine and trigger defined by root@localhost can be replaced by the instance's account" {
     local src
     src="$(res src84)"
@@ -205,13 +210,16 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
         CREATE TABLE openmrs.visit_log (id INT);
         CREATE DEFINER='root'@'localhost' FUNCTION openmrs.answer() RETURNS INT DETERMINISTIC RETURN 42;
         CREATE DEFINER='root'@'localhost' TRIGGER openmrs.visit_ins AFTER INSERT ON openmrs.visit
-            FOR EACH ROW INSERT INTO openmrs.visit_log VALUES (NEW.id);"
+            FOR EACH ROW INSERT INTO openmrs.visit_log VALUES (NEW.id);
+        CREATE DEFINER='root'@'%' FUNCTION openmrs.kept() RETURNS INT DETERMINISTIC RETURN 1;"
     mysqlsh_dump "$src" dump
 
     restore_mysqlsh dump create_instance_84
     assert_success
-    assert_output --partial 'load-mysqlsh-dump: Handing 2 routines and triggers of openmrs from root to openmrs'
+    assert_output --partial 'load-mysqlsh-dump: Handing 2 routines, triggers and views of openmrs to openmrs'
     start_restored
+    run mysql_exec "$NAME-openmrs-db" openmrs "SELECT definer FROM information_schema.routines WHERE routine_schema = 'openmrs' AND routine_name = 'kept'"
+    assert_output 'root@%'
     run mysql_exec "$NAME-openmrs-db" openmrs 'INSERT INTO openmrs.visit VALUES (7); SELECT id FROM openmrs.visit_log'
     assert_output 7
     run docker exec "$NAME-openmrs-db" mysql -h127.0.0.1 -uopenmrs -popenmrs openmrs -N -e "

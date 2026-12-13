@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Runs in MYSQL_CLIENT_IMAGE (mysql:8.4, which has mysqlsh, mysql and mysqldump): loads a MySQL Shell
 # dump (util.dumpSchemas' directory) into the server at MYSQL_HOST with util.loadDump, as root, then
-# hands the routines and triggers root@localhost defines to the service's account
-# (import/hand-routines-to-account.sh, mounted beside it as /hand-routines-to-account.sh, or found
-# next to this script). Run by a service's restore overlay, against a server started for the load.
+# hands the routines, triggers and views that root@localhost or an account the server lacks defines
+# to the service's account (import/hand-routines-to-account.sh, mounted beside it as
+# /hand-routines-to-account.sh, or found next to this script). Run by a service's restore overlay,
+# against a server started for the load.
 #
 # Usage: mysqlsh-load.sh --dump-dir=<dir> --threads=<n> --progress-file=<path> [--schema=<name>]
 #   --schema  loads the dump's one schema under this name (default: the name it was dumped with)
 # Environment:
 #   MYSQL_HOST, MYSQL_PORT (default 3306), MYSQL_ROOT_PASSWORD  the server, and root's password
-#   MYSQL_DATABASE, MYSQL_USER  the schema whose routines change hands, and the account they go to
+#   MYSQL_DATABASE, MYSQL_USER  the schema whose objects change hands, and the account they go to
 #   MYSQLSH_USER_CONFIG_HOME    a writable directory for mysqlsh's own files (e.g. /tmp)
 #
 # Its lines that start with "pihx-restore: " are printed by initialize; MySQL Shell's own output
@@ -35,6 +36,8 @@ case "$threads" in
 esac
 : "${MYSQL_HOST:?MYSQL_HOST must be set}"
 : "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set}"
+: "${MYSQL_DATABASE:?MYSQL_DATABASE must be set}"
+: "${MYSQL_USER:?MYSQL_USER must be set}"
 port=${MYSQL_PORT:-3306}
 
 echo "pihx-restore: Loading the MySQL Shell dump with $threads threads"
@@ -60,13 +63,21 @@ var options = {threads: parseInt(os.getenv("PIHX_THREADS")), deferTableIndexes: 
 if (os.getenv("PIHX_SCHEMA")) options.schema = os.getenv("PIHX_SCHEMA");
 util.loadDump(os.getenv("PIHX_DUMP_DIR"), options);
 '
-printf '%s\n' "$MYSQL_ROOT_PASSWORD" |
-    mysqlsh --js --passwords-from-stdin --uri "root@$MYSQL_HOST:$port" -e "$script"
+if ! printf '%s\n' "$MYSQL_ROOT_PASSWORD" |
+        mysqlsh --js --passwords-from-stdin --uri "root@$MYSQL_HOST:$port" -e "$script"; then
+    echo "pihx-restore: error: util.loadDump failed; MySQL Shell's messages are in this container's log" >&2
+    exit 1
+fi
 
-# The dump keeps its definers: root@localhost's objects are the instance account's to replace
-# (hand-routines-to-account.sh says why), over TCP to MYSQL_HOST.
+# The dump keeps its definers: root@localhost's objects are the instance account's to replace, and
+# those of an account the server doesn't have wouldn't run (hand-routines-to-account.sh says why).
+# Over TCP to MYSQL_HOST.
 hand_over=/hand-routines-to-account.sh
 [ -f "$hand_over" ] || hand_over="$(dirname "$0")/import/hand-routines-to-account.sh"
-MYSQL_PORT=$port bash "$hand_over"
+if ! MYSQL_PORT=$port HAND_OVER_ORPHANED_DEFINERS=1 bash "$hand_over"; then
+    echo "pihx-restore: error: handing the loaded routines, triggers and views to $MYSQL_USER failed;" \
+        "the messages are in this container's log" >&2
+    exit 1
+fi
 
 echo "pihx-restore: Loaded in $(( ($(date +%s) - start) / 60 )) min"

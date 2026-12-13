@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run by MySQL's entrypoint after it imports a dump (mounted under a name that sorts after the
-# dump's): hands the routines and triggers of the instance's database (MYSQL_DATABASE) from root to
-# the instance's account (MYSQL_USER).
+# dump's), or by mysqlsh-load.sh after a MySQL Shell load: hands the routines and triggers of the
+# instance's database (MYSQL_DATABASE) from root to the instance's account (MYSQL_USER).
 #
 # Why: the entrypoint imports as root, and a dump taken with --strip-definers has no DEFINER
 # clauses, so root becomes the definer of everything the dump creates. From MySQL 8.0.16 an account
@@ -11,17 +11,26 @@
 # in the instance's database: the account has no privileges in any other database a dump holds.
 # Views are left alone: replacing a view root defined works.
 #
+# HAND_OVER_ORPHANED_DEFINERS=1 (mysqlsh-load.sh sets it): also hands over the routines, triggers
+# and views whose definer is an account the server doesn't have (none in mysql.user), views
+# included. A MySQL Shell dump keeps the source's definers, and an object whose definer doesn't
+# exist fails when it runs ("The user specified as a definer does not exist"): a function when
+# called, a trigger on every insert into its table, a view when selected from. Unset, as for a
+# mysqldump import: a dump taken with --strip-definers has no such definers, and one taken without
+# keeps its objects as they were.
+#
 # It dumps those routines and triggers (no tables, no rows), names the account as their definer
-# (root may name any), and loads them back. The import runs without binary logging, so creating
+# (root may name any), and loads them back; each view is altered in place, with its algorithm,
+# SQL SECURITY and check option kept. The server runs without binary logging, so creating
 # functions needs nothing more.
 #
 # The entrypoint runs it if it is executable and sources it otherwise, so the body is a subshell:
 # its exit and shell options never reach the entrypoint. Its lines that start with "pihx-restore: "
-# are printed by initialize; the rest of the log is kept, not printed.
+# are printed by initialize; the rest of the log is kept, not printed. It names how many objects and
+# old definers there are, never the objects' contents.
 #
 # With MYSQL_HOST set (and MYSQL_PORT, default 3306), it connects over TCP to that server instead of
-# the entrypoint's socket: mysqlsh-load.sh runs it from a container of its own after a MySQL Shell
-# load, which keeps the dump's definers, root@localhost's among them.
+# the entrypoint's socket: mysqlsh-load.sh runs it from a container of its own.
 (
 set -euo pipefail
 
@@ -46,17 +55,87 @@ case "$(as_root mysql -N -e 'SELECT VERSION()')" in
 esac
 
 db=$MYSQL_DATABASE
-count=$(as_root mysql -N -e "
-    SELECT (SELECT COUNT(*) FROM information_schema.routines
-             WHERE routine_schema = '$db' AND definer = 'root@localhost')
-         + (SELECT COUNT(*) FROM information_schema.triggers
-             WHERE trigger_schema = '$db' AND definer = 'root@localhost')")
-[ "$count" -gt 0 ] || exit 0
+orphans=false
+[ "${HAND_OVER_ORPHANED_DEFINERS:-}" = 1 ] && orphans=true
 
-echo "pihx-restore: Handing $count routines and triggers of $db from root to $MYSQL_USER," \
-    "so it can replace them."
-as_root mysqldump --no-data --no-create-info --routines --triggers --add-drop-trigger \
-        --skip-comments "$db" |
-    sed "s/DEFINER=\`root\`@\`localhost\`/DEFINER=\`$MYSQL_USER\`@\`%\`/" |
-    as_root mysql "$db"
+# Which definers change hands, as an SQL condition on a `definer` column ('user@host'). Compared
+# in one character set and binary collation: information_schema's and mysql.user's differ.
+if $orphans; then
+    handed="(definer = 'root@localhost'
+             OR CONVERT(definer USING utf8mb4) COLLATE utf8mb4_bin NOT IN
+                (SELECT CONVERT(CONCAT(user, '@', host) USING utf8mb4) COLLATE utf8mb4_bin FROM mysql.user))"
+else
+    handed="definer = 'root@localhost'"
+fi
+
+# The routines' and triggers' definers that change hands, one per line, as mysqldump writes them:
+# DEFINER=`user`@`host`. (A definer is user@host; the host is after the last @.)
+definers=$(as_root mysql -N -B -e "
+    SELECT DISTINCT CONCAT('DEFINER=\`', LEFT(definer, CHAR_LENGTH(definer) - CHAR_LENGTH(SUBSTRING_INDEX(definer, '@', -1)) - 1),
+                           '\`@\`', SUBSTRING_INDEX(definer, '@', -1), '\`')
+      FROM (SELECT definer FROM information_schema.routines WHERE routine_schema = '$db' AND $handed
+            UNION ALL
+            SELECT definer FROM information_schema.triggers WHERE trigger_schema = '$db' AND $handed) d")
+views=''
+if $orphans; then
+    views=$(as_root mysql -N -B -e "
+        SELECT table_name FROM information_schema.views WHERE table_schema = '$db' AND $handed")
+fi
+[ -n "$definers" ] || [ -n "$views" ] || exit 0
+
+if $orphans; then
+    counts=$(as_root mysql -N -B -e "
+        SELECT (SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = '$db' AND $handed)
+             + (SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = '$db' AND $handed)
+             + (SELECT COUNT(*) FROM information_schema.views WHERE table_schema = '$db' AND $handed),
+               (SELECT COUNT(DISTINCT definer) FROM (
+                    SELECT definer FROM information_schema.routines WHERE routine_schema = '$db' AND $handed
+                    UNION ALL SELECT definer FROM information_schema.triggers WHERE trigger_schema = '$db' AND $handed
+                    UNION ALL SELECT definer FROM information_schema.views WHERE table_schema = '$db' AND $handed) d
+                 WHERE definer <> 'root@localhost')")
+    read -r count missing <<< "$counts"
+    echo "pihx-restore: Handing $count routines, triggers and views of $db to $MYSQL_USER (their" \
+        "definers: root@localhost, or one of $missing account(s) this server doesn't have), so they" \
+        "run and it can replace them."
+else
+    count=$(as_root mysql -N -e "
+        SELECT (SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = '$db' AND $handed)
+             + (SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = '$db' AND $handed)")
+    echo "pihx-restore: Handing $count routines and triggers of $db from root to $MYSQL_USER," \
+        "so it can replace them."
+fi
+
+# First each view, altered as it is but for its definer: mysqldump below locks the views too, which
+# fails on one whose definer doesn't exist. information_schema has no algorithm: it is read
+# from SHOW CREATE VIEW, whose text starts "CREATE ALGORITHM=<algorithm> ".
+while IFS= read -r view; do
+    [ -n "$view" ] || continue
+    algorithm=$(as_root mysql -N -B -e "SHOW CREATE VIEW \`$db\`.\`$view\`" |
+        sed -n 's/^[^\t]*\tCREATE ALGORITHM=\([A-Z]*\) .*/\1/p')
+    as_root mysql -N -B --raw -e "
+        SELECT CONCAT('ALTER ALGORITHM=${algorithm:-UNDEFINED} DEFINER=\`$MYSQL_USER\`@\`%\` SQL SECURITY ',
+                      security_type, ' VIEW \`', table_schema, '\`.\`', table_name, '\` AS ', view_definition,
+                      IF(check_option = 'NONE', '', CONCAT(' WITH ', check_option, ' CHECK OPTION')), ';')
+          FROM information_schema.views WHERE table_schema = '$db' AND table_name = '$view'" |
+        as_root mysql "$db"
+done <<< "$views"
+
+if [ -n "$definers" ]; then
+    # Each DEFINER clause that is one of $definers, compared as a string (no pattern), becomes the
+    # account's; the others are written back as they were.
+    as_root mysqldump --no-data --no-create-info --routines --triggers --add-drop-trigger \
+            --skip-comments "$db" |
+        awk -v new="DEFINER=\`$MYSQL_USER\`@\`%\`" '
+            NR == FNR { old[$0] = 1; next }
+            {
+                out = ""
+                while (match($0, /DEFINER=`[^`]*`@`[^`]*`/)) {
+                    clause = substr($0, RSTART, RLENGTH)
+                    out = out substr($0, 1, RSTART - 1) ((clause in old) ? new : clause)
+                    $0 = substr($0, RSTART + RLENGTH)
+                }
+                print out $0
+            }' <(printf '%s\n' "$definers") - |
+        as_root mysql "$db"
+fi
 )
