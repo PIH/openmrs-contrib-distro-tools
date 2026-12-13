@@ -290,6 +290,9 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     refute_output --partial 'Invalid utf8mb4'
     refute_output --partial 'LOAD DATA'
     grep -q 'Invalid utf8mb4 character string' "$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log"
+    # The source is named under the same prefix as the instance: gone first, so it isn't counted.
+    docker rm -f "$src" >/dev/null
+    docker volume rm "$src-data" >/dev/null
     assert_no_leftovers "$NAME"
 }
 

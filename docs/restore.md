@@ -216,7 +216,8 @@ stopped part way, as far as it goes and reports success, with the rest of that t
 missing. A damaged file fails the restore
 (`load-mysqlsh-dump: error: a data file of the dump is cut short or damaged`), and zstd or gzip
 names it in the loader's log. A dump made with `compression: 'none'` isn't checked. The load counts
-the rows of every table at its end (`analyzeTables`), as [`analyze-tables.sh`](#from-mysql-56-to-84) does after a `.sql` import. `initialize` prints the
+the rows of every table at its end (`analyzeTables`), as
+[`analyze-tables.sh`](#from-mysql-56-to-84) does after a `.sql` import. `initialize` prints the
 loader's own lines and keeps MySQL Shell's output, which can quote rows, in
 `initialize-load-mysqlsh-dump.log` in the instance directory, readable by its owner only.
 `pihx <name> openmrs-db restore-progress` shows how big `db-data` has grown, beside the size of the
