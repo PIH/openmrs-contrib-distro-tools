@@ -10,7 +10,7 @@
 #   <P>THREADS=<n>
 #   <P>DDL_BUFFER_SIZE=<bytes>
 #
-# A size is digits with an optional b, k, m or g suffix (either case), 1024-based; no suffix is
+# A size is in any of Docker's forms (below), 1024-based; no suffix is
 # bytes. A limit between two rows gets the lower row, and one above the top row gets the top row.
 # Threads never exceed the CPU count (and are at least 1).
 set -eu
@@ -30,21 +30,38 @@ case "$cpus" in
     ''|*[!0-9]*) echo "error: --cpus is not a number: $cpus" >&2; exit 2 ;;
 esac
 
-# The limit in bytes.
-digits=${memory_limit%%[!0-9]*}
-suffix=${memory_limit#"$digits"}
-case "$suffix" in
-    ''|b|B) multiplier=1 ;;
-    k|K) multiplier=1024 ;;
-    m|M) multiplier=1048576 ;;
-    g|G) multiplier=1073741824 ;;
+# The limit in bytes. Docker's forms: digits, an optional decimal part, and an optional k, m, g or t
+# with an optional i and b after it (2g, 1.5g, 2048m, 2GiB, 1t, 512mb), in either case. The decimal
+# part counts to its first three digits.
+size=$(printf '%s' "$memory_limit" | tr '[:upper:]' '[:lower:]')
+digits=${size%%[!0-9]*}
+rest=${size#"$digits"}
+fraction=''
+case "$rest" in
+    .[0-9]*)
+        fraction=${rest#.}
+        fraction=${fraction%%[!0-9]*}
+        rest=${rest#."$fraction"}
+        ;;
+esac
+case "$rest" in
+    ''|b) multiplier=1 ;;
+    k|ki|kb|kib) multiplier=1024 ;;
+    m|mi|mb|mib) multiplier=1048576 ;;
+    g|gi|gb|gib) multiplier=1073741824 ;;
+    t|ti|tb|tib) multiplier=1099511627776 ;;
     *) multiplier='' ;;
 esac
 if [ -z "$digits" ] || [ -z "$multiplier" ]; then
-    echo "error: --memory-limit is not a size like 2g or 2048m: $memory_limit" >&2
+    echo "error: --memory-limit is not a size like 2g, 1.5g, 2048m or 2GiB (digits, an optional" \
+        "decimal part, and an optional k, m, g or t, which may be followed by i and b): $memory_limit" >&2
     exit 2
 fi
-bytes=$((digits * multiplier))
+# Without leading zeros, which $(( )) would read as octal.
+whole=${digits#"${digits%%[!0]*}"}
+thousandths=$(printf '%-3.3s' "$fraction" | tr ' ' 0)
+thousandths=${thousandths#"${thousandths%%[!0]*}"}
+bytes=$(( ${whole:-0} * multiplier + ${thousandths:-0} * multiplier / 1000 ))
 
 mb=1048576
 gb=1073741824

@@ -32,7 +32,7 @@ case "$OPENMRS_DB_RESTORE_NAME" in
         # /proc/meminfo, in kB).
         memory_limit=${OPENMRS_DB_MEMORY_LIMIT:-}
         case "$memory_limit" in
-            ''|0|0[bBkKmMgG])
+            ''|0|0[bB]|0[kKmMgGtT]|0[kKmMgGtT][iIbB]|0[kKmMgGtT][iI][bB])
                 mem_total_kb=$(sed -n 's/^MemTotal: *\([0-9]*\) kB$/\1/p' /proc/meminfo)
                 if [ -z "$mem_total_kb" ]; then
                     echo "error: with no OPENMRS_DB_MEMORY_LIMIT, the load is sized from the host's memory, which /proc/meminfo doesn't give: set OPENMRS_DB_MEMORY_LIMIT in openmrs-db.env" >&2

@@ -207,8 +207,8 @@ isn't run out of memory and a big one isn't slowed by 8.4's 128M buffer pool:
 | 2g or more | 256M | 4 | 32M |
 | less than 2g | 256M | 2 | 16M |
 
-The threads are at most the host's CPU count (and at least 1). With no limit (unset or `0`), the
-host's memory is used in its place.
+The threads are at most the host's CPU count (and at least 1). The limit takes Docker's forms (`2g`,
+`1.5g`, `2048m`, `2GiB`, `1t`). With no limit (unset or `0`), the host's memory is used in its place.
 
 Before it loads, the loader reads every compressed data file through (`zstd -t` for zstd, the
 default, and `gzip -t` for gzip): `util.loadDump` loads a file cut short, e.g. by a copy that

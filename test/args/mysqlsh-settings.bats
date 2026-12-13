@@ -80,10 +80,50 @@ run_settings() { # memory-limit cpus
     run_settings lots 16
     assert_failure 2
     assert_output --partial 'error:'
+    for size in .5g 2x 2gx 1.5.2g; do
+        run_settings "$size" 16
+        assert_failure 2
+        assert_output --partial "not a size like 2g, 1.5g, 2048m or 2GiB"
+    done
 }
 
 @test "a missing argument is an error" {
     run sh "$SETTINGS" --memory-limit=2g --prefix=P_
     assert_failure 2
     assert_output --partial 'error:'
+}
+
+@test "Docker's other forms are accepted: b, i and ib after the unit, t, in either case" {
+    for size in 2gb 2GB 2gi 2GiB 2048MiB 2097152kb 2147483648b; do
+        run_settings "$size" 16
+        assert_success
+        assert_output $'P_BUFFER_POOL_SIZE=268435456\nP_THREADS=4\nP_DDL_BUFFER_SIZE=33554432'
+    done
+    run_settings 1t 16
+    assert_success
+    assert_line 'P_BUFFER_POOL_SIZE=4294967296'
+}
+
+@test "a decimal part counts: 1.5g is under 2g, 4.5g over 4g" {
+    run_settings 1.5g 16
+    assert_success
+    assert_line 'P_THREADS=2'
+    run_settings 1.99G 16
+    assert_success
+    assert_line 'P_THREADS=2'
+    run_settings 4.5g 16
+    assert_success
+    assert_line 'P_BUFFER_POOL_SIZE=536870912'
+    run_settings 0.5t 16
+    assert_success
+    assert_line 'P_BUFFER_POOL_SIZE=4294967296'
+}
+
+@test "leading zeros are not octal" {
+    run_settings 08g 16
+    assert_success
+    assert_line 'P_BUFFER_POOL_SIZE=536870912'
+    run_settings 1.08g 16
+    assert_success
+    assert_line 'P_THREADS=2'
 }
