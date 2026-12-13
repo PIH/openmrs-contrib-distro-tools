@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # execute-pihemr-smoke-tests.yml's db_image_tag input: it defaults to 5.6, reaches the Create instance step as
-# OPENMRS_DB_IMAGE_TAG, and for an 8.4 or 8.4.x tag the db-options step adds the lines of services/openmrs-db/mysql-8.4.env to
+# OPENMRS_DB_IMAGE_TAG, and for an 8.4, 8.4.x or 8.4-<variant> tag the db-options step adds the lines of services/openmrs-db/mysql-8.4.env to
 # $GITHUB_ENV (so the create step captures them), without the workflow holding the values itself.
 
 load ../helpers
@@ -61,6 +61,13 @@ db_options() { # <tag>
 
 @test "an 8.4.x tag adds the same lines" {
     db_options 8.4.3
+    assert_success
+    run cat "$BATS_TEST_TMPDIR/github-env"
+    assert_output "$(grep '^OPENMRS_DB_OPT_' "$REPO_ROOT/services/openmrs-db/mysql-8.4.env")"
+}
+
+@test "an 8.4 variant tag (8.4-oracle) adds the same lines" {
+    db_options 8.4-oracle
     assert_success
     run cat "$BATS_TEST_TMPDIR/github-env"
     assert_output "$(grep '^OPENMRS_DB_OPT_' "$REPO_ROOT/services/openmrs-db/mysql-8.4.env")"
