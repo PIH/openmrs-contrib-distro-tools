@@ -1,5 +1,5 @@
 # Which Percona XtraBackup a MySQL version takes: for backup-percona, convert-percona-backup and
-# openmrs-db's restore/prepare (which runs it with plain sh). Sourced after images.sh, or with its
+# the MySQL toolkit's percona-restore-check.sh (which runs it with plain sh). Sourced after images.sh, or with its
 # PERCONA_IMAGE* variables set.
 #
 # XtraBackup follows MySQL's versions, and neither of these reads the other's data directories:
