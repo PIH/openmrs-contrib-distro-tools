@@ -11,6 +11,8 @@ services:
     container_name: ${SERVICE_NAME}-restore-biometrics
     environment:
       - ARCHIVE_PASSWORD
+      # extract.sh's own messages, which initialize prints (the rest stays in the log).
+      - "MESSAGE_PREFIX=pihx-restore: "
       - ENTRY=${BIOMETRICS_RESTORE_NAME:?BIOMETRICS_RESTORE_NAME must be set}
       - OWNER=${BIOMETRICS_DATA_OWNER:-9000:9000}
     volumes:

@@ -50,6 +50,7 @@ extract() { # <source in $W> [--print-root]; prints extract.sh's output, then wh
     ARCHIVE_PASSWORD=wrong run extract top.7z
     assert_failure
     assert_output --partial 'Wrong password'
+    assert_output --partial "couldn't extract top.7z (is ARCHIVE_PASSWORD right?)"
     unset ARCHIVE_PASSWORD
     run extract top.7z
     assert_failure

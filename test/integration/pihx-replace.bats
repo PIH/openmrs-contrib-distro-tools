@@ -171,7 +171,9 @@ ENV_WARNING_TEXT="Put back the ones the current volumes were made with before yo
         --output="$BATS_TEST_TMPDIR/from/openmrs.7z" 2>/dev/null
     ARCHIVE_PASSWORD=wrong run_replace "$BIN/pihx" "$NAME" "$NAME"$'\nreplace' --from from
     assert_failure
-    # 7-Zip's output goes to the failed container's log, which the error names.
+    # extract.sh names the likely cause; 7-Zip's output goes to the failed container's log, which
+    # the error names.
+    assert_output --partial '(is ARCHIVE_PASSWORD right?)'
     assert_output --partial 'its log is in'
     grep -q 'Wrong password' "$(instance_dir "$NAME")"/initialize-*.log
     assert_output --partial "--replace removed ${NAME}_db-data, ${NAME}_openmrs-data, and they aren't restored."

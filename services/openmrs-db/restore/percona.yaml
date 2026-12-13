@@ -10,6 +10,8 @@ services:
     container_name: ${SERVICE_NAME}-extract-percona-backup
     environment:
       - ARCHIVE_PASSWORD
+      # extract.sh's own messages, which initialize prints (the rest stays in the log).
+      - "MESSAGE_PREFIX=pihx-restore: "
       # A directory is mounted as backup, which extract.sh copies.
       - SOURCE_NAME=${OPENMRS_DB_RESTORE_ARCHIVE:-backup}
     volumes:
@@ -51,8 +53,8 @@ services:
       - -c
       - |
         set -e
-        # XtraBackup's own output is long; it goes to the log (initialize-<container>.log) only if a
-        # step fails.
+        # XtraBackup's own output is long; it goes to the log
+        # (initialize-restore-mysql-volume.log) only if a step fails.
         run() { "$$@" > /tmp/xtrabackup.log 2>&1 || { cat /tmp/xtrabackup.log; exit 1; }; }
         prepared=true
         grep -q "backup_type = full-backuped" /staging/backup/xtrabackup_checkpoints && prepared=false

@@ -8,6 +8,8 @@ services:
     container_name: ${SERVICE_NAME}-restore-openmrs-data-volume
     environment:
       - ARCHIVE_PASSWORD
+      # extract.sh's own messages, which initialize prints (the rest stays in the log).
+      - "MESSAGE_PREFIX=pihx-restore: "
       - ARCHIVE_NAME=${OPENMRS_RESTORE_ARCHIVE:?OPENMRS_RESTORE_ARCHIVE must be set}
       - OWNER=${OPENMRS_DATA_OWNER:?OPENMRS_DATA_OWNER must be set}
     volumes:
