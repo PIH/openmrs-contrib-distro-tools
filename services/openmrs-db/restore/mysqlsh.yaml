@@ -1,0 +1,14 @@
+# initialize, openmrs-db.mysqlsh/ or openmrs-db.mysqlsh.tar: a MySQL Shell dump, which restore/prepare
+# has checked. Not loaded yet: until the loader is in place, this refuses the entry, so no instance
+# is left looking restored with an empty database.
+
+services:
+  load-mysqlsh-dump:
+    image: ${P7ZIP_IMAGE:?P7ZIP_IMAGE must be set}
+    container_name: ${SERVICE_NAME}-load-mysqlsh-dump
+    command:
+      - sh
+      - -c
+      - |
+        echo "pihx-restore: error: loading a MySQL Shell dump isn't available yet" >&2
+        exit 1

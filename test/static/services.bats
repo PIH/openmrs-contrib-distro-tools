@@ -164,7 +164,7 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
     for o in openmrs/modes/dev.yaml openmrs/modes/build.yaml services/openmrs-db/restore/dump.yaml \
             services/openmrs-db/restore/dump-archive.yaml services/dhis2-db/restore/dump.yaml \
             services/dhis2-db/restore/dump-archive.yaml services/openmrs/restore/archive.yaml \
-            services/openmrs/restore/directory.yaml; do
+            services/openmrs/restore/directory.yaml services/openmrs-db/restore/mysqlsh.yaml; do
         run overlay_config "$o"
         if [ "$status" -ne 0 ] || [[ "$output" == *'variable is not set'* ]]; then failures+="$o: $output"$'\n'; fi
     done
