@@ -6,7 +6,8 @@
 # Usage: restore-progress.sh --service=<svc> -- [<seconds between lines> [<seconds of rate>]]
 #
 # Run it in a second terminal while `pihx <instance> initialize` restores the service. It reads file
-# offsets and sizes in the restore's containers, never the data:
+# offsets and sizes in the restore's containers, and a MySQL Shell dump's @.done.json (sizes and
+# counts), never the rows:
 #   a dump (.sql, .sql.gz, or one extracted from .sql.7z/.zip, shown while it is extracted): how
 #     much of the file MySQL has read, as pv would (for a .sql.gz, of the compressed file), and
 #     about how long is left at the rate of the last <seconds of rate> (default 300): an import

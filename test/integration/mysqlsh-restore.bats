@@ -246,9 +246,9 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
 # --- failure, extra databases, progress ------------------------------------------------------------
 
 # util.loadDump loads a data file cut short (a copy stopped part way) as far as it goes and reports
-# success, so the loader reads every data file before the load and refuses the dump. initialize then
-# fails, removes what it made, and prints none of the dump's rows.
-@test "a load that fails part way fails initialize, removes what it made, and prints no row data" {
+# success, so the loader reads every data file through before the load and refuses the dump; zstd
+# names the file in the log initialize keeps. initialize then fails and removes what it made.
+@test "a data file cut short is refused before the load, and initialize removes what it made" {
     local chunk
     mysqlsh_dump "$SRC_DB" dump
     cp -r dump bad
@@ -260,9 +260,36 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     assert_failure
     assert_output --partial 'load-mysqlsh-dump: error: a data file of the dump is cut short or damaged'
     assert_output --partial 'initialize-load-mysqlsh-dump.log'
-    refute_output --partial 'INSERT'
+    grep -qF "$(basename "$chunk")" "$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log"
+    assert_no_leftovers "$NAME"
+}
+
+# A load that util.loadDump itself fails. A duplicated row wouldn't do: it loads each file with LOAD
+# DATA ... REPLACE, so a duplicate replaces the row without an error. A row that isn't valid utf8mb4
+# fails the load with error 1300, which quotes the value; that stays in the log initialize keeps.
+@test "a load that util.loadDump fails fails initialize, removes what it made, and prints no row data" {
+    local src chunk
+    src="$(res src84)"
+    start_source_db "$src" mysql:8.4
+    mysql_exec "$src" openmrs "
+        CREATE TABLE openmrs.visit (id INT PRIMARY KEY, note VARCHAR(10));
+        INSERT INTO openmrs.visit VALUES (1, 'a'), (2, 'b');"
+    mysqlsh_dump "$src" dump
+    chunk=$(ls -S dump/openmrs@visit@*.zst | head -1)
+    # The chunk with a row whose note is two bytes that are never valid UTF-8, compressed again:
+    # zstd -t passes it.
+    docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/dump:/dump" --entrypoint sh "$MYSQL_CLIENT_IMAGE" \
+        -c 'zstd -dcq "$1" > /tmp/rows && printf "9\t\377\376\n" >> /tmp/rows && zstd -qf /tmp/rows -o "$1"' \
+        _ "/dump/$(basename "$chunk")"
+
+    restore_mysqlsh dump create_instance_84
+    assert_failure
+    assert_output --partial 'load-mysqlsh-dump: error: util.loadDump failed'
+    assert_output --partial 'initialize-load-mysqlsh-dump.log'
     refute_output --partial 'Duplicate entry'
-    refute_output --partial 'Data too long'
+    refute_output --partial 'Invalid utf8mb4'
+    refute_output --partial 'LOAD DATA'
+    grep -q 'Invalid utf8mb4 character string' "$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log"
     assert_no_leftovers "$NAME"
 }
 

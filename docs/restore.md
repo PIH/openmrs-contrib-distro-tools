@@ -210,12 +210,13 @@ isn't run out of memory and a big one isn't slowed by 8.4's 128M buffer pool:
 The threads are at most the host's CPU count (and at least 1). With no limit (unset or `0`), the
 host's memory is used in its place.
 
-Before it loads, the loader reads every data file through (`zstd -t`): `util.loadDump` loads a file
-cut short, e.g. by a copy that stopped part way, as far as it goes and reports success, with the
-rest of that table's rows missing. A damaged file fails the restore
-(`load-mysqlsh-dump: error: a data file of the dump is cut short or damaged`), and zstd names it in
-the loader's log. The load counts the rows of every table at its end (`analyzeTables`), as
-[`analyze-tables.sh`](#from-mysql-56-to-84) does after a `.sql` import. `initialize` prints the
+Before it loads, the loader reads every compressed data file through (`zstd -t` for zstd, the
+default, and `gzip -t` for gzip): `util.loadDump` loads a file cut short, e.g. by a copy that
+stopped part way, as far as it goes and reports success, with the rest of that table's rows
+missing. A damaged file fails the restore
+(`load-mysqlsh-dump: error: a data file of the dump is cut short or damaged`), and zstd or gzip
+names it in the loader's log. A dump made with `compression: 'none'` isn't checked. The load counts
+the rows of every table at its end (`analyzeTables`), as [`analyze-tables.sh`](#from-mysql-56-to-84) does after a `.sql` import. `initialize` prints the
 loader's own lines and keeps MySQL Shell's output, which can quote rows, in
 `initialize-load-mysqlsh-dump.log` in the instance directory, readable by its owner only.
 `pihx <name> openmrs-db restore-progress` shows how big `db-data` has grown, beside the size of the
@@ -230,7 +231,9 @@ they are handed to `OPENMRS_DB_USER@'%'`, keeping their `SQL SECURITY` and each 
 ([hand-routines-to-account.sh](../utils/lib/mysql/import/hand-routines-to-account.sh)), and
 `initialize` prints how many
 (`load-mysqlsh-dump: Handing <n> routines, triggers and views of openmrs to openmrs ...`). Objects
-whose definer the instance has keep it, and so do those of the other databases in the dump.
+whose definer the instance has keep it, and so do those of the other databases in the dump: there,
+one whose definer the instance lacks fails when run, so create that account on the instance or
+re-create the object with a definer it has.
 
 **Disk space.** The [check](#disk-space) counts the dump as it is (twice, for a `.tar`), but the
 loaded database is several times larger: the data files are compressed, and the indexes are built
@@ -498,7 +501,6 @@ routines and triggers from root to the instance's account
 Other databases in the dump keep root as their definer. A MySQL Shell dump keeps its definers
 instead ([MySQL Shell dumps](#mysql-shell-dumps)).
 
-
 Then the restore counts the rows of every table it loaded (`ANALYZE TABLE`,
 [analyze-tables.sh](../utils/lib/mysql/import/analyze-tables.sh)), and `initialize` says so
 (`openmrs-db: Counting the rows of 241 tables ...`). InnoDB counts a loaded table's rows in the
@@ -529,12 +531,13 @@ volume filesystem has less free than that plus 10%, rather than failing part way
 volumes. The estimate is each entry's size as it is (a directory, a dump), or uncompressed, and
 twice an archive's contents (`.7z`, `.zip`, `.tar.gz`, `.tgz`, `.tar`), which is extracted before
 it is imported or copied in. A Percona directory is extracted and copied too, so it needs about twice
-what is counted; an `openmrs-data` archive, extracted within its volume, about half. A dump import usually needs more than the dump itself (MySQL builds the indexes
-too), so for dumps this catches "nowhere near enough" rather than a tight fit.
-A MySQL Shell dump's data files are compressed, so it loads into several times its size (a 3.5 GB
-dump of Mirebalais: about 40 GB; [MySQL Shell dumps](#mysql-shell-dumps)): check the free space
-yourself. `extract-archive`, `backup-percona`, `convert-percona-backup` and
-`backup-openmrs-data-directory` check their output's filesystem the same way. `SKIP_DISK_SPACE_CHECK=true` goes ahead anyway.
+what is counted; an `openmrs-data` archive, extracted within its volume, about half. A dump import
+usually needs more than the dump itself (MySQL builds the indexes too), so for dumps this catches
+"nowhere near enough" rather than a tight fit. A MySQL Shell dump's data files are compressed, so it
+loads into several times its size (a 3.5 GB dump of Mirebalais: about 40 GB;
+[MySQL Shell dumps](#mysql-shell-dumps)): check the free space yourself. `extract-archive`,
+`backup-percona`, `convert-percona-backup` and `backup-openmrs-data-directory` check their output's
+filesystem the same way. `SKIP_DISK_SPACE_CHECK=true` goes ahead anyway.
 
 A `.gz` entry's uncompressed size is read from the gzip trailer, which holds it modulo 4 GiB: for a
 file that is 4 GiB or more uncompressed, the estimate is too low (by a multiple of 4 GiB), so check

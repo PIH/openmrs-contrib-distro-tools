@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs in MYSQL_CLIENT_IMAGE (mysql:8.4, which has mysqlsh, mysql and mysqldump): loads a MySQL Shell
-# dump (util.dumpSchemas' directory), its data files checked first (zstd -t), into the server at
-# MYSQL_HOST with util.loadDump, as root, then hands the routines, triggers and views that
+# dump (util.dumpSchemas' directory), its data files checked first (zstd or gzip -t), into the
+# server at MYSQL_HOST with util.loadDump, as root, then hands the routines, triggers and views that
 # root@localhost or an account the server lacks defines to the service's account
 # (import/hand-routines-to-account.sh, mounted beside it as /hand-routines-to-account.sh, or found
 # next to this script). Run by a service's restore overlay, against a server started for the load.
@@ -43,12 +43,14 @@ port=${MYSQL_PORT:-3306}
 start=$(date +%s)
 
 # util.loadDump loads a data file that is cut short (e.g. by a copy that stopped part way) as far
-# as it goes and reports success, with the table's other rows missing. So every zstd-compressed data
-# file (MySQL Shell's default) is read through first: zstd names a damaged one, without its rows.
+# as it goes and reports success, with the table's other rows missing. So every compressed data file
+# (zstd, MySQL Shell's default, or gzip) is read through first: zstd or gzip names a damaged one,
+# without its rows. An uncompressed dump (compression: "none") can't be checked this way.
 echo "pihx-restore: Checking the dump's data files"
-if ! find "$dump_dir" -name '*.zst' -exec zstd -tq {} +; then
-    echo "pihx-restore: error: a data file of the dump is cut short or damaged (zstd names it in this" \
-        "container's log): copy the dump again" >&2
+if ! find "$dump_dir" -name '*.zst' -exec zstd -tq {} + ||
+        ! find "$dump_dir" -name '*.gz' -exec gzip -t {} +; then
+    echo "pihx-restore: error: a data file of the dump is cut short or damaged (zstd or gzip names it in" \
+        "this container's log): copy the dump again" >&2
     exit 1
 fi
 

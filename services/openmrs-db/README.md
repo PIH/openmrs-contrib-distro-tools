@@ -195,6 +195,6 @@ for a `.sql.gz`) and about how long is left, or how much of a Percona backup has
 then copied into `db-data`, or how much of a MySQL Shell dump has been extracted and then how big
 `db-data` has grown during its load, beside the size of the dump's rows; once that is done, whether
 openmrs-db is running (`initialize` finishes with the server itself). It reads only offsets and
-sizes, never the data.
+sizes (and a MySQL Shell dump's `@.done.json`), never the rows.
 `pihx <name> summary` prints the database's sections, from the running container or, with the
 instance stopped, from its volume.
