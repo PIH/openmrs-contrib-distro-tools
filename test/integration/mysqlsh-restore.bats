@@ -264,7 +264,12 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     assert_failure
     assert_output --partial 'load-mysqlsh-dump: error: a data file of the dump is cut short or damaged'
     assert_output --partial 'initialize-load-mysqlsh-dump.log'
-    grep -qF "$(basename "$chunk")" "$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log"
+    grep -qF "$(basename "$chunk")" "$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log" || {
+        echo "expected $(basename "$chunk") in the loader's log; its lines naming a file or an error:"
+        grep -inE 'zst|error|pihx-restore' "$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log"
+        ls -l "$PIHX_HOME/$NAME"
+        false
+    }
     assert_no_leftovers "$NAME"
 }
 
