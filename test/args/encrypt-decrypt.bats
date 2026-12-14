@@ -228,3 +228,14 @@ none'
     assert_failure 1
     assert_equal "$stderr" "error: couldn't decrypt plain.gpg: handle plaintext failed: No space left on device"
 }
+
+@test "decrypt.sh gives a reason when gpg stops without a message (its reader closed the pipe)" {
+    head -c 2000000 /dev/urandom > big.bin
+    incontainer encrypt.sh --passphrase-var=ARCHIVE_PASSWORD --output=big.gpg < big.bin
+    # head exits after one byte, so gpg is killed by SIGPIPE or fails to write, depending on timing:
+    # either way the line must end with a reason.
+    run --separate-stderr docker run -i --rm --entrypoint sh -u "$(id -u):$(id -g)" -e ARCHIVE_PASSWORD \
+        -v "$UTILS/lib/in-container:/ic:ro" -v "$BATS_TEST_TMPDIR:/w" -w /w "$MYSQL_CLIENT_IMAGE" \
+        -c 'sh /ic/decrypt.sh --passphrase-var=ARCHIVE_PASSWORD big.gpg | head -c 1 >/dev/null; true'
+    [[ "$stderr" =~ "error: couldn't decrypt big.gpg: "[^[:space:]] ]]
+}

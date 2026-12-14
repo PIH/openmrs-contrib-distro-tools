@@ -111,21 +111,25 @@ then.
 | File | `openmrs-db.sql.7z` | `openmrs-db.mysqlsh.tar.gpg` |
 | Made by | `mysqldump`, streamed into 7-Zip | MySQL Shell's `util.dumpSchemas` (2 threads, checksums), then `tar` into gpg |
 | Restoring Mirebalais's database (34.5 GB) at a 4 GB memory limit | 72 min | 16.5 min (UHM-3175 tracker, P4-4) |
-| Size | | 3.47 GB from 16.6 GB raw |
+| Size | not measured | 3.47 GB, from 16.6 GB of data read (rows without indexes; the 34.5 GB above is the database on disk, with indexes) |
 | Peak disk while backing up | the archive | about twice the dump (the unencrypted dump, then its encrypted copy) |
 | Encryption | AES-256; 7-Zip's CRC; the password is on 7-Zip's command line while the dump runs | AES-256; gpg's integrity check; the password reaches gpg on a file descriptor |
 | Backup time | in each night's `backup.log` | not measured yet: the first nightly runs' `backup.log` shows `dumped`, `encrypted` and `checked` times |
 
 Use `mysqlsh` where the restore time matters (a migration, or a large database); the figures above
-compare like with like and are all there is so far. Two things to know:
+compare like with like and are all there is so far. Three things to know:
 
-- **On a 5.6 or 5.7 server** MySQL Shell's consistent dump takes `FLUSH TABLES WITH READ LOCK`. It waits for
-  every running statement to finish, and blocks all writes while it waits, so a long query at backup time
-  stalls OpenMRS's writes until it ends. (8.0 and newer take `LOCK INSTANCE FOR BACKUP`, which blocks only
-  schema changes.) Set `BACKUP_SCHEDULE` for a time when nothing long runs. A `mysqlsh` backup of a 5.6
+- **Locking.** On every server version MySQL Shell's consistent dump briefly takes `FLUSH TABLES WITH READ
+  LOCK` while its threads start their transactions. That waits for every running statement to finish and
+  blocks writes while it waits, so a long query at backup time stalls OpenMRS's writes until it ends. On
+  8.0 and newer it then takes `LOCK INSTANCE FOR BACKUP` (blocks only schema and account changes) and
+  releases the global lock at once; 5.6 and 5.7 have no backup lock, so they hold it until all threads
+  have started. Set `BACKUP_SCHEDULE` for a time when nothing long runs. A `mysqlsh` backup of a 5.6
   server restores only into 5.7 or newer: it is an upgrade path, not a same-version restore.
 - **The backups container must have MySQL Shell and gpg**: an instance not yet updated to the newer
   `backup-tools` image fails the backup with `run pihx <instance> update to recreate it`.
+- **Changing the format** (`OPENMRS_DB_BACKUP_FORMAT`) reaches the backups container only when it is
+  recreated: edit `openmrs-db.env`, then run `pihx <name> update`.
 
 ## Commands
 

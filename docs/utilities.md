@@ -71,7 +71,7 @@ The utilities run their tools in containers, from the images named in `utils/lib
 | the database's own image | `mysqldump`, `mysql` and the like, from the server's image (`--container`) |
 | `mysql:8.4` (`MYSQL_CLIENT_IMAGE`) | the same tools for a server reached with `--host`, or `--client-image=` to use another. The 8.4 client reads MySQL 5.6 through 8.4 servers, but not MariaDB (Oracle's `mysqldump` 8.x fails on it without `--column-statistics=0`): for a MariaDB server give `--client-image` a MariaDB or 5.6 client; a server's own mysqldump would be 5.6's, which can't read 8.x |
 
-The two `partnersinhealth` images above are still built and published from `docker-openmrs`, not
+The `p7zip` and `percona-0.1-4` images above are still built and published from `docker-openmrs`, not
 from this repo, and stay so until they move here (TASKS-651): `build-images.yml` publishes only what
 is in `images/` and `services/<svc>/image/`; an image's tag is the hash of its directory
 (`utils/hash-directory.sh`; [Developing this tool](development.md#image-tags)). The ones this repo

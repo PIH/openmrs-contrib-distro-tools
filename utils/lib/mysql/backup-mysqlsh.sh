@@ -109,9 +109,11 @@ mkdir "$STAGING"
 
 # util.dumpSchemas makes the dump directory itself. The values reach the JS through the environment
 # (os.getenv), never spliced into its text, as in mysqlsh-load.sh.
-# - consistent: every table is dumped as of one moment. MySQL 8 takes LOCK INSTANCE FOR BACKUP while the
-#   threads start their transactions, which blocks only DDL. 5.6 and 5.7 take FLUSH TABLES WITH READ
-#   LOCK, which waits for running statements to end and blocks writes meanwhile (docs/backups.md).
+# - consistent: every table is dumped as of one moment. On every version it briefly takes FLUSH TABLES
+#   WITH READ LOCK while its threads start their transactions: that waits for running statements to end
+#   and blocks writes meanwhile. On 8.0+ it then takes LOCK INSTANCE FOR BACKUP (blocks only DDL) and
+#   releases the global lock at once; 5.6 and 5.7 have no backup lock, so they hold it until every
+#   thread has started (docs/backups.md).
 # - checksum: the dump holds table checksums, which loadDump can check.
 # - threads 2: the container's memory limit (BACKUP_MEMORY_LIMIT, 1g by default) is kept.
 # - showProgress false: no progress bar in the log.
@@ -153,7 +155,7 @@ echo "$BACKUP_NAME: encrypted in $(( $(date +%s) - start )) s ($(human_size "$(s
 # Reads the whole file back, which catches a damaged write and a passphrase gpg can't use again.
 start=$(date +%s)
 if ! sh "$lib/decrypt.sh" --passphrase-var=ARCHIVE_PASSWORD --name="$BACKUP_NAME.mysqlsh.tar.gpg" "$OUTPUT" |
-    tar -t >/dev/null; then
+    tar -tf - >/dev/null; then
     echo "error: $BACKUP_NAME: the encrypted backup can't be read back" >&2
     exit 1
 fi

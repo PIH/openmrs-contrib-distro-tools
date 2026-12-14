@@ -73,7 +73,8 @@ What has to agree before restoring:
   rehearsal of that upgrade, too). An older one can't run on it.
 - **The database image**, for a physical backup (`percona`, `datadir`): the source's MySQL version
   (`OPENMRS_DB_IMAGE_TAG`; `initialize` refuses a Percona backup from another, and doesn't check a
-  data directory). A dump restores into any version that can import it. The source's
+  data directory). A dump restores into any version that can import it. An `openmrs-db.mysqlsh.tar.gpg` run restores only into MySQL 5.7 or
+  newer, and the target needs the same `OPENMRS_DB_BACKUP_FORMAT` to keep backing up the same way. The source's
   `OPENMRS_DB_OPT_*` settings (`grep -E '^OPENMRS_DB_(IMAGE_|OPT_)' openmrs-db.env` on the source:
   no secrets) avoid differences such as character sets and `innodb_buffer_pool_size`.
 - **Other databases in the dump.** A run's `openmrs-db.sql.7z` includes the source's

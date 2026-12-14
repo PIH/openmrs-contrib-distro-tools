@@ -13,8 +13,9 @@
 # A wrong passphrase and a damaged or cut-short file (which gpg's integrity check catches) fail the
 # same way, with one line and exit 1 (gpg's own messages are left out, since they can't tell the two
 # apart for the reader). Any other gpg failure (a full disk, a closed pipe) says
-# `error: couldn't decrypt <name>: <gpg's last error line>` and exits 1. Output may have been written before a failure is found, so a caller removes
-# what it wrote when this fails.
+# `error: couldn't decrypt <name>: <gpg's last error line>` (or, if gpg said nothing, that it stopped)
+# and exits 1. Output may have been written before a failure is found, so a caller removes what it
+# wrote when this fails.
 set -eu
 
 var='' name='' file=''
@@ -52,17 +53,21 @@ trap 'exit 1' INT TERM
 # it) is kept in the throwaway home, to tell a failure of the input from any other.
 if [ -n "$file" ]; then set -- "$file"; else set --; fi
 errs=$GNUPGHOME/gpg-stderr
-if ! gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 --no-symkey-cache --decrypt "$@" 2>"$errs" 3<<EOT
+rc=0
+gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 --no-symkey-cache --decrypt "$@" 2>"$errs" 3<<EOT || rc=$?
 $pass
 EOT
-then
+if [ "$rc" -ne 0 ]; then
     # What a wrong passphrase, or a damaged or cut-short file, makes gpg say.
     if grep -Eq 'decryption failed|manipulated|block_filter|no valid OpenPGP|invalid packet|unknown version' "$errs"; then
         echo "${MESSAGE_PREFIX:-}error: couldn't decrypt $name (is $var right?)" >&2
     else
         # Something else (a full disk, a closed pipe): gpg's last error line says what.
         reason=$(grep '^gpg: ' "$errs" | grep -v 'WARNING' | tail -n 1)
-        echo "${MESSAGE_PREFIX:-}error: couldn't decrypt $name: ${reason#gpg: }" >&2
+        reason=${reason#gpg: }
+        # gpg killed by SIGPIPE (the reader exited early) prints nothing.
+        : "${reason:=gpg stopped (exit $rc) before the end: whatever read its output stopped first}"
+        echo "${MESSAGE_PREFIX:-}error: couldn't decrypt $name: $reason" >&2
     fi
     exit 1
 fi
