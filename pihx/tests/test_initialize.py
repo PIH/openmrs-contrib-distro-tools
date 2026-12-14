@@ -658,6 +658,7 @@ class FailedRestoreLogsTest(RunOnceFakes, InitializeCommandTest):
             return done("CMD-SHELL\n")
         if argv[1:2] == ["logs"] and argv[-1] == "cid2":
             self.docker_calls.append(argv[1:])
+            self.db_log_errors = kwargs.get("errors")
             self.down_before_db_log = any("down" in c for c in self.compose_calls)
             return done(self.DB_LOG)
         return super().fake_docker(argv, **kwargs)
@@ -674,6 +675,8 @@ class FailedRestoreLogsTest(RunOnceFakes, InitializeCommandTest):
         self.assertNotIn("row 7 secret", err)
         self.assertEqual(self.db_log().read_text(), self.DB_LOG)
         self.assertEqual(self.db_log().stat().st_mode & 0o777, 0o600)
+        # A log with bytes that aren't UTF-8 is kept, not an error that hides the load's.
+        self.assertEqual(self.db_log_errors, "replace")
         # Kept before `down` removes the containers.
         self.assertFalse(self.down_before_db_log)
         self.assertTrue(any("down" in c for c in self.compose_calls))

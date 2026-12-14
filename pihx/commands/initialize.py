@@ -694,10 +694,12 @@ class Restore:
     def save_log(self, svc, cid):
         """Writes container <cid>'s whole log to initialize-<svc>.log in the instance directory,
         readable by its owner only, and returns its path. Kept rather than printed: a database's
-        errors can quote rows. The cleanup that follows removes the container."""
+        errors can quote rows. The cleanup that follows removes the container. Bytes that aren't
+        UTF-8 (a latin1 row in an error) are replaced, as follow does: a log that couldn't be
+        decoded would otherwise hide the error it was kept to explain."""
         path = self.inst.dir / f"initialize-{svc}.log"
         logs = _docker(self.env(), "logs", cid, capture_output=False, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT)
+                       stderr=subprocess.STDOUT, errors="replace")
         path.touch(mode=0o600)
         path.chmod(0o600)
         path.write_text(logs.stdout or "")
@@ -822,10 +824,10 @@ def execute_restore(inst, restore):
         restore.finish()
     except BaseException as e:
         # Restore.run has kept each restore container's log and said where (a database's output
-        # can quote rows, so none is printed here). Compose's 10 s, not a service's own stop_grace_period (openmrs-db's restore gives its
-        # server an hour to stop after an import): what it made is removed next, and a database
-        # still importing doesn't stop on SIGTERM (the image's entrypoint script is PID 1), so the
-        # whole period would be waited out.
+        # can quote rows, so none is printed here). Compose's 10 s, not a service's own
+        # stop_grace_period (openmrs-db's restore gives its server an hour to stop after an
+        # import): what it made is removed next, and a database still importing doesn't stop on
+        # SIGTERM (the image's entrypoint script is PID 1), so the whole period would be waited out.
         restore.compose.run("down", "--timeout", "10", check=False, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
         # Only volumes shown to be new: the restore's own (refused above if they existed), the
