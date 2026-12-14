@@ -12,7 +12,7 @@ if [ -f "$f" ]; then
     aside="$f.restored" n=2
     while [ -e "$aside" ] || [ -L "$aside" ]; do aside="$f.restored.$n"; n=$((n + 1)); done
     mv "$f" "$aside"
-    echo "Moved openmrs-runtime.properties aside to ${aside##*/} -- OpenMRS will write a fresh one from the instance's env on its first start."
+    echo "pihx-restore: Moved openmrs-runtime.properties aside to ${aside##*/} -- OpenMRS will write a fresh one from the instance's env on its first start."
 fi
 chown -R "$OWNER" /target
-echo "Changed the owner of the restored openmrs-data to $OWNER."
+echo "pihx-restore: Changed the owner of the restored openmrs-data to $OWNER."

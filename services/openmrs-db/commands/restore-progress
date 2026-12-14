@@ -5,10 +5,13 @@
 # Usage: pihx <instance> openmrs-db restore-progress [<seconds between lines> [<seconds of rate>]]
 #
 # Run it in a second terminal while `pihx <instance> initialize` restores openmrs-db. It reads file
-# offsets and sizes in the restore's containers, never the data (utils/lib/mysql/restore-progress.sh):
+# offsets and sizes in the restore's containers, and a MySQL Shell dump's @.done.json, never the rows
+# (utils/lib/mysql/restore-progress.sh):
 #   a dump (.sql, .sql.gz, or one extracted from .sql.7z/.zip, shown while it is extracted): how
 #     much of the file MySQL has read, as pv would (for a .sql.gz, of the compressed file), and
 #     about how long is left at the rate of the last <seconds of rate> (default 300): an import
 #     slows as its tables grow, so the rate since the start would say too little
 #   a Percona backup: how much has been extracted, then how much of it is copied into db-data
+#   a MySQL Shell dump: how much has been extracted, then how big db-data is while it loads, beside
+#     the size of the dump's rows
 exec sh "$PIHX_TOOLS/utils/lib/mysql/restore-progress.sh" --service=openmrs-db -- "$@"

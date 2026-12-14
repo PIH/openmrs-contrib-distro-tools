@@ -11,6 +11,8 @@ services:
     container_name: ${SERVICE_NAME}-restore-biometrics
     environment:
       - ARCHIVE_PASSWORD
+      # extract.sh's own messages, which initialize prints (the rest stays in the log).
+      - "MESSAGE_PREFIX=pihx-restore: "
       - ENTRY=${BIOMETRICS_RESTORE_NAME:?BIOMETRICS_RESTORE_NAME must be set}
       - OWNER=${BIOMETRICS_DATA_OWNER:-9000:9000}
     volumes:
@@ -31,16 +33,16 @@ services:
         case "$$ENTRY" in
             *.7z) sh /extract.sh "/source/$$ENTRY" "$$STAGING"
                   if [ "$$(find "$$STAGING" -type f)" != "$$STAGING/biometrics.db" ]; then
-                      echo "error: $$ENTRY must contain just biometrics.db" >&2
+                      echo "pihx-restore: error: $$ENTRY must contain just biometrics.db" >&2
                       exit 1
                   fi ;;
             *) mkdir -p "$$STAGING"
                cp "/source/$$ENTRY" "$$STAGING/biometrics.db" ;;
         esac
-        echo "biometrics: restoring $$ENTRY as biometrics.db" >&2
+        echo "pihx-restore: biometrics: restoring $$ENTRY as biometrics.db" >&2
         check=$$(sqlite3 -bail "$$STAGING/biometrics.db" "PRAGMA quick_check")
         if [ "$$check" != ok ]; then
-            echo "error: $$ENTRY fails SQLite's check: $$check" >&2
+            echo "pihx-restore: error: $$ENTRY fails SQLite's check: $$check" >&2
             exit 1
         fi
         mv "$$STAGING/biometrics.db" /target/biometrics.db

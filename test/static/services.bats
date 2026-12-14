@@ -153,7 +153,8 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
         DHIS2_DB_RESTORE_NAME=dhis2-db.sql DHIS2_DB_RESTORE_ARCHIVE=archive.7z OPENMRS_RESTORE_PATH=/tmp/openmrs.7z
         OPENMRS_RESTORE_NAME=openmrs.7z OPENMRS_RESTORE_ARCHIVE=archive.7z OPENMRS_DATA_OWNER=1:1
         OPENMRS_DISTRO_DIR=/tmp/distro ALPINE_IMAGE=placeholder/alpine P7ZIP_IMAGE=placeholder/p7zip
-        OPENMRS_DB_PERCONA_IMAGE=placeholder/percona)
+        OPENMRS_DB_PERCONA_IMAGE=placeholder/percona MYSQL_CLIENT_IMAGE=placeholder/mysql
+        OPENMRS_DB_LOAD_BUFFER_POOL_SIZE=268435456 OPENMRS_DB_LOAD_THREADS=2 OPENMRS_DB_LOAD_DDL_BUFFER_SIZE=16777216)
     local dir="$BATS_TEST_TMPDIR/instance"
     make_instance "$dir"
     instance_compose "$dir" "${ALL_SERVICES// /,}" "${@/#/+}" -- config -q
@@ -164,7 +165,7 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
     for o in openmrs/modes/dev.yaml openmrs/modes/build.yaml services/openmrs-db/restore/dump.yaml \
             services/openmrs-db/restore/dump-archive.yaml services/dhis2-db/restore/dump.yaml \
             services/dhis2-db/restore/dump-archive.yaml services/openmrs/restore/archive.yaml \
-            services/openmrs/restore/directory.yaml; do
+            services/openmrs/restore/directory.yaml services/openmrs-db/restore/mysqlsh.yaml; do
         run overlay_config "$o"
         if [ "$status" -ne 0 ] || [[ "$output" == *'variable is not set'* ]]; then failures+="$o: $output"$'\n'; fi
     done

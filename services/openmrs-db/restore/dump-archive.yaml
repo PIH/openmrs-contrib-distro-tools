@@ -7,6 +7,8 @@ services:
     container_name: ${SERVICE_NAME}-restore-mysql-dump-archive
     environment:
       - ARCHIVE_PASSWORD
+      # extract.sh's own messages, which initialize prints (the rest stays in the log).
+      - "MESSAGE_PREFIX=pihx-restore: "
       - ARCHIVE_NAME=${OPENMRS_DB_RESTORE_ARCHIVE:?OPENMRS_DB_RESTORE_ARCHIVE must be set}
     volumes:
       # Long syntax: a missing source fails, instead of Docker creating an empty directory.
@@ -27,7 +29,7 @@ services:
         sh /extract.sh "/source/$$ARCHIVE_NAME" "$$STAGING"
         FILES=$$(find "$$STAGING" -type f)
         if [ -z "$$FILES" ] || [ "$$(echo "$$FILES" | wc -l)" -ne 1 ]; then
-            echo "error: $$ARCHIVE_NAME must contain exactly one dump file" >&2
+            echo "pihx-restore: error: $$ARCHIVE_NAME must contain exactly one dump file" >&2
             exit 1
         fi
         case "$$FILES" in

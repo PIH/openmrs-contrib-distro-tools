@@ -14,6 +14,8 @@ services:
     entrypoint: ["bash", "/restore.sh"]
     environment:
       - ARCHIVE_PASSWORD
+      # extract.sh's own messages, which initialize prints (the rest stays in the log).
+      - "MESSAGE_PREFIX=pihx-restore: "
       - ENTRY=${SQLSERVER_RESTORE_NAME:?SQLSERVER_RESTORE_NAME must be set}
       # sa's password, for sqlcmd (which reads SQLCMDPASSWORD), so it's on no command line.
       - SQLCMDPASSWORD=${SQLSERVER_SA_PASSWORD:?SQLSERVER_SA_PASSWORD must be set}

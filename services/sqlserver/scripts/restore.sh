@@ -18,7 +18,7 @@ sh /extract.sh "/source/$ENTRY" "$STAGING"
 chown -R "$(stat -c %u:%g /var/opt/mssql/data)" "$STAGING"
 mapfile -t baks < <(find "$STAGING" -maxdepth 1 -type f -name '*.bak' | sort)
 if [ ${#baks[@]} -eq 0 ]; then
-    echo "error: $ENTRY holds no <database>.bak" >&2
+    echo "pihx-restore: error: $ENTRY holds no <database>.bak" >&2
     exit 1
 fi
 
@@ -26,10 +26,10 @@ q() { sqlcmd -S sqlserver -U sa -C -b -h -1 -W -s '|' -Q "SET NOCOUNT ON; $1"; }
 for bak in "${baks[@]}"; do
     db=$(basename "$bak" .bak)
     if [[ ! "$db" =~ ^[A-Za-z0-9_]+$ ]]; then
-        echo "error: $(basename "$bak"): not a database name (letters, digits and _)" >&2
+        echo "pihx-restore: error: $(basename "$bak"): not a database name (letters, digits and _)" >&2
         exit 1
     fi
-    echo "sqlserver: restoring $db" >&2
+    echo "pihx-restore: sqlserver: restoring $db" >&2
     # Each of the backup's files moved into this server's data directory, named after the database
     # and the file's id (unique within the database, where logical names may differ only in
     # punctuation): data (D) as .mdf for the primary file and .ndf for others, the log (L) as .ldf,
@@ -40,7 +40,7 @@ for bak in "${baks[@]}"; do
     while IFS='|' read -r logical _physical type _group _size _max file_id _rest; do
         [ -n "$logical" ] || continue
         if [[ ! "$file_id" =~ ^[0-9]+$ ]]; then
-            echo "error: couldn't read the files of $(basename "$bak")" >&2
+            echo "pihx-restore: error: couldn't read the files of $(basename "$bak")" >&2
             exit 1
         fi
         target="/var/opt/mssql/data/${db}_${file_id}"
@@ -51,7 +51,7 @@ for bak in "${baks[@]}"; do
         moves+=("MOVE N'${logical//\'/\'\'}' TO N'$target'")
     done < <(q "RESTORE FILELISTONLY FROM DISK = N'$bak'")
     if [ ${#moves[@]} -eq 0 ]; then
-        echo "error: couldn't read the files of $(basename "$bak")" >&2
+        echo "pihx-restore: error: couldn't read the files of $(basename "$bak")" >&2
         exit 1
     fi
     q "RESTORE DATABASE [$db] FROM DISK = N'$bak' WITH $(IFS=,; echo "${moves[*]}"), RECOVERY, CHECKSUM" >&2

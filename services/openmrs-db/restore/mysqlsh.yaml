@@ -1,0 +1,110 @@
+# initialize, openmrs-db.mysqlsh/ or openmrs-db.mysqlsh.tar: a MySQL Shell dump (util.dumpSchemas'
+# directory, or a .tar of one), which restore/prepare has checked. Extracts it into mysqlsh-staging,
+# starts the instance's server empty, with settings for the load only, and loads the dump into it
+# with util.loadDump from MYSQL_CLIENT_IMAGE's mysqlsh (utils/lib/mysql/mysqlsh-load.sh). The
+# server's first start makes the instance's accounts, as for a mysqldump import, so nothing is reset
+# after it.
+
+services:
+  extract-mysqlsh-dump:
+    # Only its busybox tar and cp are used (extract.sh is written for this image).
+    image: ${P7ZIP_IMAGE:?P7ZIP_IMAGE must be set}
+    container_name: ${SERVICE_NAME}-extract-mysqlsh-dump
+    environment:
+      # extract.sh's own messages, which initialize prints (the rest stays in the log).
+      - "MESSAGE_PREFIX=pihx-restore: "
+      # A directory is mounted as dump, which extract.sh copies.
+      - SOURCE_NAME=${OPENMRS_DB_RESTORE_ARCHIVE:-dump}
+    volumes:
+      # Long syntax: a missing source fails, instead of Docker creating an empty directory.
+      - type: bind
+        source: ${OPENMRS_DB_RESTORE_PATH:?OPENMRS_DB_RESTORE_PATH must be set}
+        target: /source/${OPENMRS_DB_RESTORE_ARCHIVE:-dump}
+        read_only: true
+        bind:
+          create_host_path: false
+      - ${PIHX_TOOLS}/utils/lib/in-container/extract.sh:/extract.sh:ro
+      - mysqlsh-staging:/staging
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        ROOT=$$(sh /extract.sh "/source/$$SOURCE_NAME" /staging/raw --print-root)
+        if [ ! -f "$$ROOT/@.json" ]; then
+            echo "pihx-restore: error: $$SOURCE_NAME isn't a MySQL Shell dump (no @.json)" >&2
+            exit 1
+        fi
+        mv "$$ROOT" /staging/dump
+
+  openmrs-db:
+    # A failed load should stop, not restart into a half-loaded database.
+    restart: "no"
+    # initialize stops this server after the load: give it the time it needs, not Compose's 10 s.
+    # The settings below last until it stops, and without the doublewrite buffer a page cut off
+    # mid-write by a kill can't be repaired.
+    stop_grace_period: 1h
+    depends_on:
+      extract-mysqlsh-dump:
+        condition: service_completed_successfully
+    # Only while initialize runs (the next start has none of them; they override the instance's own
+    # settings of the same options, as in dump.yaml):
+    # - local_infile: util.loadDump loads each chunk with LOAD DATA LOCAL INFILE, off by default.
+    # - skip_log_bin: the load isn't written to binary logs (on by default from MySQL 8): no replica
+    #   or point-in-time recovery could use them, and they would double the disk the load needs. A
+    #   bare --skip-log-bin, after any --log-bin the instance sets (the flags are in name order).
+    # - No crash safety, which a failed load doesn't need (it is removed and run again): a 2G redo
+    #   log (loose-: servers without the option ignore it), no doublewrite buffer, the log flushed
+    #   once a second rather than at every commit. As for a mysqldump import (dump.yaml says why).
+    # - The buffer pool, and the threads and memory that build the deferred indexes, sized by
+    #   restore/prepare from the instance's memory limit (utils/lib/mysql/mysqlsh-settings.sh), so a
+    #   small host isn't run out of memory and a big one isn't slowed by 8.4's 128M pool. The DDL
+    #   options are loose-: 5.7 and 8.0 before 8.0.27 have no such option.
+    # No change buffer: the indexes are built after the rows (deferTableIndexes), not updated per row.
+    environment:
+      OPENMRS_DB_OPT_local_infile: "1"
+      OPENMRS_DB_OPT_skip_log_bin: ""
+      OPENMRS_DB_OPT_loose_innodb_redo_log_capacity: "2147483648"
+      OPENMRS_DB_OPT_innodb_doublewrite: "OFF"
+      OPENMRS_DB_OPT_innodb_flush_log_at_trx_commit: "2"
+      OPENMRS_DB_OPT_innodb_buffer_pool_size: ${OPENMRS_DB_LOAD_BUFFER_POOL_SIZE:?OPENMRS_DB_LOAD_BUFFER_POOL_SIZE must be set (restore/prepare sets it)}
+      OPENMRS_DB_OPT_loose_innodb_ddl_threads: ${OPENMRS_DB_LOAD_THREADS:?OPENMRS_DB_LOAD_THREADS must be set (restore/prepare sets it)}
+      OPENMRS_DB_OPT_loose_innodb_ddl_buffer_size: ${OPENMRS_DB_LOAD_DDL_BUFFER_SIZE:?OPENMRS_DB_LOAD_DDL_BUFFER_SIZE must be set (restore/prepare sets it)}
+
+  load-mysqlsh-dump:
+    image: ${MYSQL_CLIENT_IMAGE:?MYSQL_CLIENT_IMAGE must be set}
+    container_name: ${SERVICE_NAME}-load-mysqlsh-dump
+    # The server is healthy once its first start has made the empty openmrs database and the
+    # instance's accounts. initialize waits for this container to exit: the load's end is its exit,
+    # not the server's health.
+    depends_on:
+      openmrs-db:
+        condition: service_healthy
+    entrypoint: ["bash", "/mysqlsh-load.sh"]
+    command:
+      - --dump-dir=/staging/dump
+      - --threads=${OPENMRS_DB_LOAD_THREADS:?OPENMRS_DB_LOAD_THREADS must be set (restore/prepare sets it)}
+      # Where util.loadDump records what it has loaded.
+      - --progress-file=/staging/load-progress.json
+    environment:
+      MYSQL_HOST: openmrs-db
+      MYSQL_ROOT_PASSWORD: ${OPENMRS_DB_ROOT_PASSWORD:?OPENMRS_DB_ROOT_PASSWORD must be set}
+      # The schema whose routines, triggers and views defined by an account the server lacks (and
+      # routines and triggers root@localhost defined) go to the instance's account after the load
+      # (utils/lib/mysql/import/hand-routines-to-account.sh says why).
+      MYSQL_DATABASE: openmrs
+      MYSQL_USER: ${OPENMRS_DB_USER:?OPENMRS_DB_USER must be set}
+      # Where mysqlsh writes its own files (its log, history), as in the commands the load was tried with.
+      MYSQLSH_USER_CONFIG_HOME: /tmp
+    volumes:
+      - mysqlsh-staging:/staging
+      - ${PIHX_TOOLS}/utils/lib/mysql/mysqlsh-load.sh:/mysqlsh-load.sh:ro
+      - ${PIHX_TOOLS}/utils/lib/mysql/import/hand-routines-to-account.sh:/hand-routines-to-account.sh:ro
+    # A VOLUME of the image this container doesn't use: a tmpfs leaves no anonymous volume behind.
+    tmpfs:
+      - /var/lib/mysql
+    restart: "no"
+
+# Declared, so initialize removes it once the load is done (or failed).
+volumes:
+  mysqlsh-staging:

@@ -33,6 +33,7 @@ archive password.
 | `openmrs-db` | `openmrs-db.sql.7z`, `openmrs-db.sql.zip` | an archive holding one dump (e.g. from `backup-mysqldump`) |
 | `openmrs-db` | `openmrs-db.percona.7z`, `openmrs-db.percona/` | a Percona/xtrabackup backup ([below](#percona-backups)), then the [accounts reset](#database-accounts-after-a-physical-restore) |
 | `openmrs-db` | `openmrs-db.datadir/` | a ready MySQL data directory, copied in, then the accounts reset |
+| `openmrs-db` | `openmrs-db.mysqlsh/`, `openmrs-db.mysqlsh.tar` | a MySQL Shell dump (`util.dumpSchemas`), or a `.tar` of one, loaded with `util.loadDump` into MySQL 5.7 or later ([below](#mysql-shell-dumps)) |
 | `dhis2-db` | `dhis2-db.sql`, `dhis2-db.sql.gz` | a plain-format `pg_dump`, imported by PostgreSQL on first start |
 | `dhis2-db` | `dhis2-db.sql.7z`, `dhis2-db.sql.zip` | an archive holding one dump |
 | `dhis2` | `dhis2.7z`, `dhis2.tar.gz`, `dhis2.tgz`, `dhis2.tar`, `dhis2.zip` | `dhis2-data`, from an archive: one holding a `dhis2/` directory (from the backups service), or `files/` and `apps/` at the top (a legacy DHIS2 home; rename its `dhis2-db` dump `dhis2-db.sql.gz` and its files archive `dhis2.tar.gz`) |
@@ -72,7 +73,7 @@ down, and removes the staging volumes the overlays declare. A restored service m
 checks a Percona backup's MySQL version and picks its XtraBackup; `openmrs`'s finds
 the owner for `openmrs-data`), and `restore/finish`, run once the restore has worked. It creates the
 instance's volumes that don't exist yet (labelled `pihx.instance=<name>`, as `start` would). If
-anything fails, it removes the containers and every volume it made in that run, and only those, and undoes what a `finish` wrote to the instance's env files. A database that doesn't become healthy (e.g. a dump it can't import) fails `initialize` (the dump overlays set `restart: "no"`, so it stops rather than restarting on a half-imported data directory) and leaves its whole log in `<instance dir>/initialize-<service>.log`, readable by its owner only: not printed, since a database's errors can quote rows. A database that does become healthy leaves its log there too; `initialize` prints only the log's lines that the restore's own scripts start with `pihx-restore: ` (e.g. how many routines it handed over, below). Archives are extracted by
+anything fails, it removes the containers and every volume it made in that run, and only those, and undoes what a `finish` wrote to the instance's env files. A database that doesn't become healthy (e.g. a dump it can't import) fails `initialize` (the dump overlays set `restart: "no"`, so it stops rather than restarting on a half-imported data directory). Every restore container's whole log, the database's and each run-once container's (an extract, a load, an account reset), goes to `<instance dir>/initialize-<service>.log`, readable by its owner only, whether it worked or not (when one fails, the logs of the others that started are kept too before they are removed, e.g. the database's when a load against it fails, and `initialize` names each): not printed, since a database's or a tool's output can quote rows. `initialize` prints only the restore's own messages, the lines its scripts start with `pihx-restore: `, as `<service>: <message>` (e.g. how many routines it handed over, below): a run-once container's as they come, a database's once it is healthy. A failed container's error names its log. Archives are extracted by
 `utils/lib/in-container/extract.sh`, into a volume, never onto the host.
 
 `openmrs-docker <name> initialize` is the same command (it also says when an image given to
@@ -144,6 +145,107 @@ DATADIR=$(openmrs-utils convert-percona-backup --backup-dir="$BACKUP_DIR" --outp
 mkdir run && ln -s "$DATADIR" run/openmrs-db.datadir
 pihx <name> initialize --from run
 ```
+
+## MySQL Shell dumps
+
+An `openmrs-db.mysqlsh/` entry is a dump directory as MySQL Shell's `util.dumpSchemas` writes it, and
+`openmrs-db.mysqlsh.tar` is a plain `.tar` of one (a single top-level directory is unwrapped).
+`initialize` copies or extracts it into a temporary `mysqlsh-staging` volume, starts the instance's
+server empty, and loads the dump into it with `util.loadDump` from `MYSQL_CLIENT_IMAGE`'s `mysqlsh`:
+several tables at once, each table's secondary indexes built after its rows. That is much faster
+than importing a `.sql` dump of the same database. Every schema in the dump is loaded: `openmrs`,
+and any extra databases it was dumped with (e.g. `bahmni_reports`).
+
+There is no `.7z`, `.zip` or `.gz` form. MySQL Shell already compresses each data file (zstd), and it
+writes a directory, never a stream, so the dump is plain on disk where it is made and where it is
+loaded, whatever it is wrapped in. **A dump of real data is unencrypted**: move it with `ssh`/`scp`
+(or `rsync` over ssh), keep it in a directory only you can read, and delete it once the instance is
+restored and checked.
+
+Make the dump with `mysqlsh` from the `mysql:8.4` image, which dumps 5.6 and 8.4 servers alike, on
+the source server's Docker network, with root's password on standard input (never on the command
+line). List `openmrs` and the extra databases the instance backs up
+(`OPENMRS_DB_BACKUP_EXTRA_DATABASES`):
+
+```bash
+mkdir run && chmod 700 run
+read -rsp 'root password: ' MYSQL_ROOT_PASSWORD && echo
+printf '%s\n' "$MYSQL_ROOT_PASSWORD" | docker run --rm -i --network <source network> \
+    --user "$(id -u):$(id -g)" -e MYSQLSH_USER_CONFIG_HOME=/tmp -v "$PWD/run:/out" \
+    --entrypoint mysqlsh mysql:8.4 --js --passwords-from-stdin --uri root@<source db container>:3306 \
+    -e "util.dumpSchemas(['openmrs', 'bahmni_reports'], '/out/openmrs-db.mysqlsh', {threads: 4})" \
+    > dump.log 2>&1
+pihx <name> initialize --from run
+```
+
+`<source network>` is the network the source's database container is on (e.g. `<instance>_default`
+for a pihx instance; `docker inspect <container>` lists them). Keep `dump.log` outside `run/`: the
+directory must hold only the entry. Stop OpenMRS on the source first, as for any dump, so the
+database doesn't change while it is read. To copy the dump to another host,
+`tar -C run -cf openmrs-db.mysqlsh.tar openmrs-db.mysqlsh`, `scp` it, and give it as the entry there.
+
+Before any volume is created, `openmrs-db`'s `restore/prepare` checks the entry and the instance
+(`utils/lib/mysql/mysqlsh-restore-check.sh`), and refuses:
+
+- an instance on MySQL 5.6 or MariaDB, which `util.loadDump` can't load into
+  (`error: MySQL Shell dumps load only into MySQL 5.7 or later; ...`): restore a 5.6 instance from a
+  `.sql` dump, or move it to 8.4 first ([From MySQL 5.6 to 8.4](#from-mysql-56-to-84));
+- an entry without a `@.json` (MySQL Shell's metadata), or a `.tar` holding more than one dump;
+- a dump from a newer MySQL than the instance runs. A dump from an older one (5.6 into 8.4) loads.
+
+The load runs the server with settings it alone needs (no binary log, no doublewrite buffer, the log
+flushed once a second, as for a [`.sql` import](#from-mysql-56-to-84), and `local_infile` on, which
+`util.loadDump` uses); the next start has the instance's own again. The buffer pool, the loader's
+threads and the memory that builds the indexes are picked by `restore/prepare` from `openmrs-db`'s
+memory limit, `OPENMRS_DB_MEMORY_LIMIT` (`utils/lib/mysql/mysqlsh-settings.sh`), so a small host
+isn't run out of memory and a big one isn't slowed by 8.4's 128M buffer pool:
+
+| `OPENMRS_DB_MEMORY_LIMIT` | buffer pool | threads | index-build buffer (`innodb_ddl_buffer_size`) |
+|---|---|---|---|
+| 12g or more | 4G | 8 | 256M |
+| 4g or more | 512M | 4 | 32M |
+| 2g or more | 256M | 4 | 32M |
+| less than 2g | 256M | 2 | 16M |
+
+The threads are at most the host's CPU count (and at least 1). The limit takes Docker's forms (`2g`,
+`1.5g`, `2048m`, `2GiB`, `1t`). With no limit (unset or `0`), the host's memory is used in its place.
+
+Before it loads, the loader reads every compressed data file through (`zstd -t` for zstd, the
+default, and `gzip -t` for gzip): `util.loadDump` loads a file cut short, e.g. by a copy that
+stopped part way, as far as it goes and reports success, with the rest of that table's rows
+missing. A damaged file fails the restore, and the loader names each one
+(`load-mysqlsh-dump: error: openmrs@obs@@0.tsv.zst is cut short or damaged`); zstd's or gzip's own
+message is in the loader's log. A dump made with `compression: 'none'` isn't checked. The load counts
+the rows of every table at its end (`analyzeTables`), as
+[`analyze-tables.sh`](#from-mysql-56-to-84) does after a `.sql` import. `initialize` prints the
+loader's own lines and keeps MySQL Shell's output, which can quote rows, in
+`initialize-load-mysqlsh-dump.log` in the instance directory, readable by its owner only.
+`util.loadDump` loads each data file with `LOAD DATA ... REPLACE`: a row whose key is already in the
+table replaces it, and a value cut to fit its column is a warning, not an error. `initialize` prints
+how many warnings there were (`load-mysqlsh-dump: util.loadDump reported <n> warning(s) ...`); the
+warnings themselves are in the log. The load's last line says how long it took, the check and the
+definers' hand-over included.
+`pihx <name> openmrs-db restore-progress` shows how big `db-data` has grown, beside the size of the
+dump's rows.
+
+**Definers.** A `.sql` dump for a new instance is made with `--strip-definers`
+([From MySQL 5.6 to 8.4](#from-mysql-56-to-84)); a MySQL Shell dump keeps each function's,
+procedure's, trigger's and view's definer. Those whose definer is an account the instance doesn't
+have (e.g. the source's `openmrs@localhost`) would fail when run, on 5.7 as on 8.x; and on MySQL 8
+the functions, procedures and triggers whose definer is `root@localhost` couldn't be replaced by the
+instance's account, as OpenMRS's Liquibase does at every start. So after the load they are handed to
+`OPENMRS_DB_USER@'%'`, keeping their `SQL SECURITY` and each view's character set
+([hand-routines-to-account.sh](../utils/lib/mysql/import/hand-routines-to-account.sh)), and
+`initialize` prints how many
+(`load-mysqlsh-dump: Handing <n> routines, triggers and views of openmrs to openmrs ...`). Objects
+whose definer the instance has keep it, views that `root@localhost` defined included (the account
+can replace them, and they keep root's access), and so do those of the other databases in the dump:
+there, one whose definer the instance lacks fails when run, so create that account on the instance
+or re-create the object with a definer it has.
+
+**Disk space.** The [check](#disk-space) counts the dump as it is (twice, for a `.tar`), but the
+loaded database is several times larger: the data files are compressed, and the indexes are built
+from the rows. A 3.5 GB dump of Mirebalais became about 40 GB of `db-data`. Leave room for that.
 
 ## Database accounts after a physical restore
 
@@ -318,6 +420,8 @@ Otherwise, in order:
    any other file beside the directory, not in it. To restore the OpenMRS data directory too, back it
    up with `openmrs-utils backup-openmrs-data-directory --volume=<name>_openmrs-data
    --output=run/openmrs.tar.gz`, but then `--replace` replaces `openmrs-data` as well.
+   A MySQL Shell dump (`run/openmrs-db.mysqlsh`) loads much faster, needs no `--strip-definers`,
+   and is made as [MySQL Shell dumps](#mysql-shell-dumps) says; the steps are otherwise the same.
 4. **Keep a copy of the instance's `openmrs-db.env`** (e.g. `openmrs-db.env.5.6`), then set the 8.4
    tag and the 8.4 options in it
    ([README](../services/openmrs-db/README.md#mysql-84)). If the move is abandoned, the copy is what
@@ -402,7 +506,8 @@ re-creates its routines at every start as the instance's account: zldmu's first 
 routines and triggers from root to the instance's account
 ([hand-routines-to-account.sh](../utils/lib/mysql/import/hand-routines-to-account.sh)), and
 `initialize` prints how many (`openmrs-db: Handing 192 routines and triggers of openmrs ...`).
-Other databases in the dump keep root as their definer.
+Other databases in the dump keep root as their definer. A MySQL Shell dump keeps its definers
+instead ([MySQL Shell dumps](#mysql-shell-dumps)).
 
 Then the restore counts the rows of every table it loaded (`ANALYZE TABLE`,
 [analyze-tables.sh](../utils/lib/mysql/import/analyze-tables.sh)), and `initialize` says so
@@ -434,8 +539,11 @@ volume filesystem has less free than that plus 10%, rather than failing part way
 volumes. The estimate is each entry's size as it is (a directory, a dump), or uncompressed, and
 twice an archive's contents (`.7z`, `.zip`, `.tar.gz`, `.tgz`, `.tar`), which is extracted before
 it is imported or copied in. A Percona directory is extracted and copied too, so it needs about twice
-what is counted; an `openmrs-data` archive, extracted within its volume, about half. A dump import usually needs more than the dump itself (MySQL builds the indexes
-too), so for dumps this catches "nowhere near enough" rather than a tight fit. `extract-archive`,
+what is counted; an `openmrs-data` archive, extracted within its volume, about half. A dump import
+usually needs more than the dump itself (MySQL builds the indexes too), so for dumps this catches
+"nowhere near enough" rather than a tight fit. A MySQL Shell dump's data files are compressed, so it
+loads into several times its size (a 3.5 GB dump of Mirebalais: about 40 GB;
+[MySQL Shell dumps](#mysql-shell-dumps)): check the free space yourself. `extract-archive`,
 `backup-percona`, `convert-percona-backup` and `backup-openmrs-data-directory` check their output's
 filesystem the same way. `SKIP_DISK_SPACE_CHECK=true` goes ahead anyway.
 

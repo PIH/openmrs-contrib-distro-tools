@@ -182,13 +182,19 @@ by its owner only (a database's errors can quote rows).
 ## Restoring and summarizing
 
 `initialize` restores the database from the entries `openmrs-db.sql[.gz|.7z|.zip]`,
-`openmrs-db.percona*` or `openmrs-db.datadir/` ([Initializing an instance](../../docs/restore.md)).
-After a physical restore the source's accounts are reset to the instance's.
+`openmrs-db.percona*`, `openmrs-db.datadir/`, `openmrs-db.mysqlsh/` or `openmrs-db.mysqlsh.tar`
+([Initializing an instance](../../docs/restore.md)). After a physical restore the source's accounts
+are reset to the instance's. A MySQL Shell dump (`.mysqlsh`) loads only into MySQL 5.7 or later,
+with the load's buffer pool and threads sized from `OPENMRS_DB_MEMORY_LIMIT`, and its routines,
+triggers and views of an account the instance lacks (and on MySQL 8 its routines and triggers of
+`root@localhost`) handed to `OPENMRS_DB_USER` ([MySQL Shell dumps](../../docs/restore.md#mysql-shell-dumps)).
 `pihx <name> openmrs-db restore-progress`, in a second terminal while `initialize` runs, prints every
 30 seconds how far it has got: how much of a `.sql.7z` or `.sql.zip` has been extracted, how much
 of a dump MySQL has read (like `pv`; of the compressed file
 for a `.sql.gz`) and about how long is left, or how much of a Percona backup has been extracted and
-then copied into `db-data`; once that is done, whether openmrs-db is running (`initialize` finishes
-with the server itself). It reads only offsets and sizes, never the data.
+then copied into `db-data`, or how much of a MySQL Shell dump has been extracted and then how big
+`db-data` has grown during its load, beside the size of the dump's rows; once that is done, whether
+openmrs-db is running (`initialize` finishes with the server itself). It reads only offsets and
+sizes (and a MySQL Shell dump's `@.done.json`), never the rows.
 `pihx <name> summary` prints the database's sections, from the running container or, with the
 instance stopped, from its volume.

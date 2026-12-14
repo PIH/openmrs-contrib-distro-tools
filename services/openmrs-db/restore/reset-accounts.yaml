@@ -15,6 +15,8 @@ services:
       MYSQL_PASSWORD: ${OPENMRS_DB_PASSWORD:?OPENMRS_DB_PASSWORD must be set}
       RESET_DB_USER: ${OPENMRS_DB_USER:?OPENMRS_DB_USER must be set}
       RESET_DB_NAME: openmrs
+      # Its own messages, which initialize prints; the server's errors stay in the log.
+      MESSAGE_PREFIX: "pihx-restore: "
     volumes:
       - db-data:/var/lib/mysql
       - ${PIHX_TOOLS}/utils/lib/in-container/reset-mysql-accounts.sh:/reset-mysql-accounts.sh:ro

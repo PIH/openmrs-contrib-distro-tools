@@ -1,16 +1,47 @@
 #!/bin/sh
-# initialize, before openmrs-db is restored from a Percona backup (an openmrs-db.percona* entry):
-# refuses a backup from another MySQL version than the instance's image runs, and prints
-# OPENMRS_DB_PERCONA_IMAGE, the XtraBackup for that version, which restore/percona.yaml runs
-# (utils/lib/mysql/percona-restore-check.sh). Run before any volume exists, so a mismatch leaves
-# nothing behind. Other entries: nothing to do.
+# initialize, before openmrs-db is restored, and before any volume exists, so a refusal leaves
+# nothing behind (other entries: nothing to do):
+# - from a Percona backup (an openmrs-db.percona* entry): refuses a backup from another MySQL
+#   version than the instance's image runs, and prints OPENMRS_DB_PERCONA_IMAGE, the XtraBackup for
+#   that version, which restore/percona.yaml runs (utils/lib/mysql/percona-restore-check.sh).
+# - from a MySQL Shell dump (openmrs-db.mysqlsh*): refuses an instance MySQL Shell can't load into
+#   (before 5.7, MariaDB), an entry that isn't one dump, and a dump from a newer MySQL
+#   (mysqlsh-restore-check.sh); then prints the load's settings for restore/mysqlsh.yaml,
+#   OPENMRS_DB_LOAD_BUFFER_POOL_SIZE, _THREADS and _DDL_BUFFER_SIZE, from the instance's memory
+#   limit and the host's CPUs (mysqlsh-settings.sh).
 set -eu
+
+# The image openmrs-db runs: it depends on no other service, so its image is the only one listed.
+instance_image() {
+    docker compose --project-directory "$PIHX_INSTANCE_DIR" config --images openmrs-db
+}
+
 case "$OPENMRS_DB_RESTORE_NAME" in
-    openmrs-db.percona*) ;;
-    *) exit 0 ;;
+    openmrs-db.percona*)
+        image=$(instance_image)
+        exec sh "$PIHX_TOOLS/utils/lib/mysql/percona-restore-check.sh" --image="$image" \
+            --restore-path="$OPENMRS_DB_RESTORE_PATH" --restore-archive="${OPENMRS_DB_RESTORE_ARCHIVE:-}" \
+            --print-as=OPENMRS_DB_PERCONA_IMAGE
+        ;;
+    openmrs-db.mysqlsh*)
+        image=$(instance_image)
+        sh "$PIHX_TOOLS/utils/lib/mysql/mysqlsh-restore-check.sh" --image="$image" \
+            --restore-path="$OPENMRS_DB_RESTORE_PATH" --restore-archive="${OPENMRS_DB_RESTORE_ARCHIVE:-}"
+        # The instance's env files give OPENMRS_DB_MEMORY_LIMIT. Empty or 0 is no limit, as for
+        # Docker: the load may then use the host's memory (this container sees the host's
+        # /proc/meminfo, in kB).
+        memory_limit=${OPENMRS_DB_MEMORY_LIMIT:-}
+        case "$memory_limit" in
+            ''|0|0[bB]|0[kKmMgGtT]|0[kKmMgGtT][iIbB]|0[kKmMgGtT][iI][bB])
+                mem_total_kb=$(sed -n 's/^MemTotal: *\([0-9]*\) kB$/\1/p' /proc/meminfo)
+                if [ -z "$mem_total_kb" ]; then
+                    echo "error: with no OPENMRS_DB_MEMORY_LIMIT, the load is sized from the host's memory, which /proc/meminfo doesn't give: set OPENMRS_DB_MEMORY_LIMIT in openmrs-db.env" >&2
+                    exit 1
+                fi
+                memory_limit="${mem_total_kb}k"
+                ;;
+        esac
+        exec sh "$PIHX_TOOLS/utils/lib/mysql/mysqlsh-settings.sh" --memory-limit="$memory_limit" \
+            --cpus="$(nproc)" --prefix=OPENMRS_DB_LOAD_
+        ;;
 esac
-# openmrs-db depends on no other service, so its image is the only one listed.
-image=$(docker compose --project-directory "$PIHX_INSTANCE_DIR" config --images openmrs-db)
-exec sh "$PIHX_TOOLS/utils/lib/mysql/percona-restore-check.sh" --image="$image" \
-    --restore-path="$OPENMRS_DB_RESTORE_PATH" --restore-archive="${OPENMRS_DB_RESTORE_ARCHIVE:-}" \
-    --print-as=OPENMRS_DB_PERCONA_IMAGE

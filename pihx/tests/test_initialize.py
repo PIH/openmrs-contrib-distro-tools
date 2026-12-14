@@ -243,6 +243,9 @@ class InitializeCommandTest(InitializeTest):
         self.existing_volumes = set()
         self.failing_listings = 0
         self.hooks, self.hook_envs, self.compose_envs = {}, {}, []
+        # What `compose ps -a -q <service>` lists: none, unless a test names one.
+        self.container_ids = {}
+        self.failing_up = False
         # db's own container mounts db-data; a shared, external volume isn't the instance's.
         self.config = {"services": {"db": {"volumes": [
             {"type": "volume", "source": "db-data", "target": "/d"},
@@ -277,6 +280,10 @@ class InitializeCommandTest(InitializeTest):
             self.compose_envs.append(compose_self.environment())
             if "config" in args:
                 return done(json.dumps(self.config))
+            if "ps" in args:
+                return done(self.container_ids.get(args[-1], ""))
+            if "up" in args and self.failing_up:
+                raise compose.ComposeError()
             return done()
         with mock.patch.object(compose.Compose, "run", fake_run), \
                 mock.patch.object(initialize.subprocess, "run", self.fake_docker):
@@ -546,6 +553,151 @@ class ExternalVolumesTest(InitializeCommandTest):
         self.assertIn("couldn't create the volume kz_petl-data", err)
         self.assertEqual(self.removed_volumes(), [["kz_db-data"]])
         self.assertEqual(self.up_calls(), [])
+
+
+class RunOnceFakes:
+    """Fakes for a restore with a run-once container (no healthcheck), load-x, whose log holds a
+    restore line and a row."""
+
+    LOG = "pihx-restore: Loading x\nrow 42 secret\n"
+
+    def setUp(self):
+        super().setUp()
+        self.existing_volumes = {"backups"}
+        (self.tools / "services" / "db" / "restore" / "dump.yaml").write_text(
+            "services:\n  load-x: {}\n")
+        self.container_ids = {"load-x": "cid1\n"}
+        self.exit_code = 0
+        self.followed = []
+
+    def fake_docker(self, argv, **kwargs):
+        if argv[1:2] == ["inspect"] and "{{.State.Status}}" in argv:
+            return done("exited\n")
+        if argv[1:2] == ["inspect"]:
+            return done("\n")
+        if argv[1:2] == ["wait"]:
+            return done(f"{self.exit_code}\n")
+        if argv[1:2] == ["logs"]:
+            self.docker_calls.append(argv[1:])
+            return done(self.LOG)
+        return super().fake_docker(argv, **kwargs)
+
+    def fake_popen(self, argv, **kwargs):
+        self.followed.append(argv)
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = io.StringIO(self.LOG)
+        process.returncode = 0
+        process.wait.return_value = 0
+        return process
+
+    def run_pihx(self, *argv):
+        with mock.patch.object(initialize.subprocess, "Popen", self.fake_popen):
+            return super().run_pihx(*argv)
+
+    def log(self):
+        return self.home / "kz" / "initialize-load-x.log"
+
+
+class RunOnceContainerTest(RunOnceFakes, InitializeCommandTest):
+    """A run-once restore container: only its RESTORE_MESSAGE lines are printed, and its whole log
+    is kept, as for a healthchecked one."""
+
+    def test_a_run_once_container_shows_only_its_restore_lines(self):
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.followed, [["docker", "logs", "-f", "cid1"]])
+        self.assertIn("load-x: Loading x", err)
+        self.assertNotIn("row 42 secret", err)
+
+    def test_a_run_once_container_s_log_is_kept_owner_only(self):
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.log().stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.log().read_text(), self.LOG)
+
+    def test_a_failed_run_once_container_names_its_log(self):
+        self.exit_code = 3
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("load-x failed (exit 3)", err)
+        self.assertIn("initialize-load-x.log", err)
+        self.assertNotIn("row 42 secret", err)
+        self.assertEqual(self.log().read_text(), self.LOG)
+
+    def test_a_failed_dependency_that_stops_up_names_its_log_not_compose_s_tail(self):
+        # `up` waits for a run-once container another depends on (an extract before a load), and
+        # fails with it.
+        self.failing_up, self.exit_code = True, 3
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("load-x: Loading x", err)
+        self.assertIn("load-x failed (exit 3)", err)
+        self.assertIn("initialize-load-x.log", err)
+        self.assertNotIn("row 42 secret", err)
+        self.assertEqual([c for c in self.compose_calls if "logs" in c], [])
+
+
+class FailedRestoreLogsTest(RunOnceFakes, InitializeCommandTest):
+    """When a restore fails, every restore container that started keeps its log before `down`
+    removes it: db (healthchecked) is the server a run-once loader, load-x, runs against."""
+
+    DB_LOG = "db: out of memory\nrow 7 secret\n"
+
+    def setUp(self):
+        super().setUp()
+        (self.tools / "services" / "db" / "restore" / "dump.yaml").write_text(
+            "services:\n  db: {}\n  load-x: {}\n")
+        self.container_ids = {"db": "cid2\n", "load-x": "cid1\n"}
+        self.db_state = "exited"
+
+    def fake_docker(self, argv, **kwargs):
+        if argv[1:2] == ["inspect"] and argv[-1] == "cid2":
+            if "{{.State.Status}}" in argv:
+                return done(f"{self.db_state}\n")
+            return done("CMD-SHELL\n")
+        if argv[1:2] == ["logs"] and argv[-1] == "cid2":
+            self.docker_calls.append(argv[1:])
+            self.db_log_errors = kwargs.get("errors")
+            self.down_before_db_log = any("down" in c for c in self.compose_calls)
+            return done(self.DB_LOG)
+        return super().fake_docker(argv, **kwargs)
+
+    def db_log(self):
+        return self.home / "kz" / "initialize-db.log"
+
+    def test_a_failed_load_keeps_the_server_s_log(self):
+        self.exit_code = 1
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("load-x failed (exit 1)", err)
+        self.assertIn("initialize-db.log", err)
+        self.assertNotIn("row 7 secret", err)
+        self.assertEqual(self.db_log().read_text(), self.DB_LOG)
+        self.assertEqual(self.db_log().stat().st_mode & 0o777, 0o600)
+        # A log with bytes that aren't UTF-8 is kept, not an error that hides the load's.
+        self.assertEqual(self.db_log_errors, "replace")
+        # Kept before `down` removes the containers.
+        self.assertFalse(self.down_before_db_log)
+        self.assertTrue(any("down" in c for c in self.compose_calls))
+
+    def test_a_failed_up_keeps_every_started_container_s_log_and_prints_none(self):
+        self.failing_up = True
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("initialize-db.log", err)
+        self.assertIn("initialize-load-x.log", err)
+        self.assertNotIn("row 7 secret", err)
+        self.assertNotIn("row 42 secret", err)
+        self.assertEqual(self.db_log().read_text(), self.DB_LOG)
+        self.assertEqual([c for c in self.compose_calls if "logs" in c], [])
+
+    def test_a_container_never_started_has_no_log_kept(self):
+        self.failing_up, self.db_state = True, "created"
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertFalse(self.db_log().exists())
+        self.assertNotIn("initialize-db.log", err)
 
 
 class SeedPullTest(InitializeTest):
