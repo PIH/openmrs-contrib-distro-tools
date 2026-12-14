@@ -128,6 +128,72 @@ start_backed_up_instance() { # <name>
     done
 }
 
+# Prints, one per line, the files and directories of the backups volume of instance <name>, relative
+# to its root (every run, and anything left beside them).
+backups_volume_tree() { # <name>
+    docker run --rm -v "${1}_backups:/b:ro" alpine:3.21 sh -c 'cd /b && find . -mindepth 1 | sort'
+}
+
+# The instance <name> with openmrs-db (the image tag <tag>, with extra_db as an extra database),
+# openmrs and backups, filled from a tiny dump, started, and set to back up as a MySQL Shell dump.
+start_mysqlsh_backup_instance() { # <name> <openmrs-db tag>
+    mkdir -p run
+    write_tiny_dump run/openmrs-db.sql
+    "$BIN/pihx" "$1" create --services=openmrs-db,openmrs,backups >/dev/null
+    set_env_value "$1" openmrs-db OPENMRS_DB_IMAGE_TAG "$2"
+    set_env_value "$1" openmrs-db OPENMRS_DB_ACCOUNT_EXTRA_USER extra
+    set_env_value "$1" openmrs-db OPENMRS_DB_ACCOUNT_EXTRA_PASSWORD Extra-pw-1
+    set_env_value "$1" openmrs-db OPENMRS_DB_ACCOUNT_EXTRA_GRANTS 'ALL ON extra_db.*'
+    set_env_value "$1" openmrs-db OPENMRS_DB_ACCOUNT_EXTRA_DATABASES extra_db
+    set_env_value "$1" openmrs-db OPENMRS_DB_BACKUP_EXTRA_DATABASES extra_db
+    set_env_value "$1" openmrs-db OPENMRS_DB_BACKUP_FORMAT mysqlsh
+    timeout 300 "$BIN/pihx" "$1" initialize --from run > setup.log 2>&1 || { cat setup.log; return 1; }
+    "$BIN/pihx" "$1" start > setup.log 2>&1 || { cat setup.log; return 1; }
+}
+
+# Checks the newest run of instance <name>: complete, openmrs-db.mysqlsh.tar.gpg and the three timing
+# lines in its backup.log, and no staging directory anywhere in the volume.
+assert_mysqlsh_run() { # <name>
+    run backups_volume_tree "$1"
+    assert_success
+    assert_line --regexp "^\./${1}_[0-9]{8}T[0-9]{6}Z/openmrs-db\.mysqlsh\.tar\.gpg$"
+    refute_output --partial staging
+    refute_output --partial '.partial'
+    refute_output --partial '.failed'
+    run docker run --rm -v "${1}_backups:/b:ro" alpine:3.21 sh -c 'cat /b/'"${1}"'_*/backup.log'
+    assert_success
+    assert_line --regexp '^openmrs-db: dumped openmrs extra_db in [0-9]+ s \('
+    assert_line --regexp '^openmrs-db: encrypted in [0-9]+ s'
+    assert_line --regexp '^openmrs-db: checked in [0-9]+ s'
+}
+
+@test "OPENMRS_DB_BACKUP_FORMAT=mysqlsh on an 8.4 instance backs up to openmrs-db.mysqlsh.tar.gpg, its password on no command line" {
+    export BACKUP_ARCHIVE_PASSWORD=s3cret-mysqlsh-pw
+    start_mysqlsh_backup_instance "$NAME" 8.4
+    # The passphrase must not show in any process's command line while the backup runs (the dump, tar,
+    # gpg and the check all run in the backups container, which the host's ps lists).
+    assert_not_in_ps_while "$BACKUP_ARCHIVE_PASSWORD" "$BIN/pihx" "$NAME" backup
+    assert_mysqlsh_run "$NAME"
+}
+
+@test "OPENMRS_DB_BACKUP_FORMAT=mysqlsh on a 5.6 instance backs up too (MySQL Shell takes FLUSH TABLES WITH READ LOCK there)" {
+    start_mysqlsh_backup_instance "$NAME" 5.6
+    run "$BIN/pihx" "$NAME" backup
+    assert_success
+    assert_output --partial 'openmrs-db: done'
+    refute_output --partial "$BACKUP_ARCHIVE_PASSWORD"
+    assert_mysqlsh_run "$NAME"
+}
+
+@test "an unknown OPENMRS_DB_BACKUP_FORMAT fails the backup naming the variable" {
+    start_backed_up_instance "$NAME"
+    set_env_value "$NAME" openmrs-db OPENMRS_DB_BACKUP_FORMAT bogus
+    "$BIN/pihx" "$NAME" start > setup.log 2>&1 || { cat setup.log; return 1; }
+    run "$BIN/pihx" "$NAME" backup
+    assert_failure
+    assert_output --partial "OPENMRS_DB_BACKUP_FORMAT must be sql or mysqlsh, not 'bogus'"
+}
+
 @test "copy-backup refuses a run that isn't complete, and backup needs the service running" {
     start_backed_up_instance "$NAME"
     "$BIN/pihx" "$NAME" stop >/dev/null 2>&1

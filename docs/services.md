@@ -270,7 +270,9 @@ without backups unnoticed ([Backups](backups.md)):
 The script's contract:
 
 - It gets `BACKUP_RUN_DIR` (the run's directory) and `ARCHIVE_PASSWORD`, and writes only into that
-  directory, files named after the service (`<svc>.<ext>`), encrypted 7-Zip. Each should be what the
+  directory, files named after the service (`<svc>.<ext>`), encrypted: 7-Zip, or for a MySQL Shell
+  dump a tar of its directory through gpg (`openmrs-db.mysqlsh.tar.gpg`, by `utils/lib/in-container/encrypt.sh`,
+  never a gpg command of the script's own). Each should be what the
   service's `restore` accepts, so a run directory restores with `initialize --from` as it is.
 - It works with the instance running, and changes nothing it backs up.
 - Progress and errors go to stderr; it never prints a secret or row contents.
@@ -278,6 +280,10 @@ The script's contract:
 - Its `7z a` runs with `-mmt2`. 7z otherwise starts a thread per CPU of the host, not of the container,
   and on a large host needs more memory than `BACKUP_MEMORY_LIMIT` (1 GB by default) allows: the
   kernel kills it. Two threads at `-mx5` peak at about 400 MB.
+- Its `util.dumpSchemas` runs with `threads: 2`, for the same reason: MySQL Shell otherwise sizes its
+  threads to the machine, and each holds buffers. Its peak memory at two threads on a large database
+  isn't measured yet: the first nightly runs' `backup.log` and `docker stats` will show whether
+  `BACKUP_MEMORY_LIMIT` holds.
 - The image holds the client tools (`mysqldump`, `mysqlsh`, `gpg`, `pg_dump`, `sqlite3`, `mongodump`, `sqlcmd`, `7z`, `jq`, ...);
   a restore overlay can run it too (`${PIHX_IMAGE_BACKUP_TOOLS}`). A new kind of database adds its
   client to [`images/backup-tools`](../images/backup-tools), which is a new image tag.
@@ -322,6 +328,7 @@ and, for what is the service's, a few inputs its compose file or wrappers give:
 | `ensure-accounts.sh`, `accounts.sh` | the accounts container: declared accounts made and kept in place | `MYSQL_ACCOUNT_PREFIX`, `DB_HOST`, `MYSQL_USER` (its own account, which can't be declared: without it only `root` is reserved), the two `_VAR` names |
 | `import/*.sh` | mounted into `/docker-entrypoint-initdb.d` around a dump: change buffer on, routines handed to `MYSQL_USER`, tables analyzed, change buffer merged ([Restore](restore.md#from-mysql-56-to-84)) | the mount targets' sort prefixes (`0-`, `zz-`, `zz-zz-`, `zz-zz-zz-`) |
 | `backup-dump.sh` | the nightly dump into `<name>.sql.7z` | its `scripts/backup.sh`, which sets `DB_HOST`, `BACKUP_NAME` and the rest and runs it from `/opt/backup-mysql` (its `with-backups.yaml` mounts the toolkit there) |
+| `backup-mysqlsh.sh`, `backup-databases.sh` | the nightly backup as a MySQL Shell dump, `<name>.mysqlsh.tar.gpg` (`backup-databases.sh` is the extra-database check it shares with `backup-dump.sh`) | the same `scripts/backup.sh`, which picks one of the two by its format setting |
 | `percona-restore-check.sh` | refuses a Percona backup of another MySQL version, prints the XtraBackup image | its `restore/prepare` |
 | `mysqlsh-restore-check.sh` | refuses an instance MySQL Shell can't load into (before 5.7, MariaDB), an entry that isn't one MySQL Shell dump, and a dump from a newer MySQL ([Restore](restore.md#mysql-shell-dumps)) | its `restore/prepare` |
 | `mysqlsh-settings.sh` | the load's buffer pool, threads and `innodb_ddl_buffer_size` from a memory limit and CPU count, as `<prefix>KEY=value` lines | its `restore/prepare`, which passes the limit (or the host's memory), `nproc` and its prefix |

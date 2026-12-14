@@ -51,6 +51,11 @@ Its settings are in `backups.env`; they're listed in its [README](../services/ba
   `BACKUP_MIN_FREE` (default 2G) free in the volume, which shares the disk with the database, or it
   fails before any script runs. `sqlserver`'s backup also checks, before it starts, for room for its
   uncompressed `.bak` files beside their archive (twice the chosen databases' used space, plus 10%).
+  The `mysqlsh` format of `openmrs-db` checks too: it needs room for the dump and its encrypted copy (about
+  the same size each) plus `BACKUP_MIN_FREE`, beyond the run's check, and fails before dumping if there
+  isn't. The size it expects is that of the newest complete run's `openmrs-db.mysqlsh.tar.gpg`, or, on
+  the first run, a tenth of the databases' size in `information_schema` (a MySQL Shell dump with zstd is
+  about 1:10 of a database, as UHM-3175's was).
 - **Encryption.** Every archive is 7-Zip, encrypted with `BACKUP_ARCHIVE_PASSWORD`. The dumps
   (`openmrs-db`, `dhis2-db`, `openhim`) stream straight into their archives, so they're never on disk
   unencrypted. Their password is on 7-Zip's command line while each dump runs (the dump is on its
@@ -60,6 +65,13 @@ Its settings are in `backups.env`; they're listed in its [README](../services/ba
   not read). For the archives made from files (`openmrs`'s and `dhis2`'s data, `biometrics`' copy,
   `sqlserver`'s `.bak` files) the password goes on standard input. Mounting the host's `/proc` with
   `hidepid=2` hides other users' processes.
+  The exception is `openmrs-db`'s `mysqlsh` format: `openmrs-db.mysqlsh.tar.gpg` is a tar encrypted with
+  gpg (symmetric, AES-256, with an integrity check) by `utils/lib/in-container/encrypt.sh`, which reads the
+  password from the environment and hands it to gpg on a file descriptor, so it is on no command line.
+  The dump itself is written unencrypted to a staging directory inside the run (in the backups volume,
+  beside the database's disk) and is removed as soon as the encrypted file has been written and read
+  back (or if the backup fails or is killed); it is on disk unencrypted for that time, unlike the
+  streamed `.sql.7z`. `gpg --decrypt <file>` opens it on any machine.
 - **Status.** `status.json`, at the root of the volume, holds for each job its last attempt, last
   result, last error and last success; the services not backed up; and the runs and bytes waiting to
   upload. It's for monitoring to read (TASKS-603). `pihx <name> list-backups` shows it.
@@ -71,7 +83,7 @@ Each service's manifest says what happens to its data (its `backup` field,
 
 | Service | Backup |
 |---|---|
-| `openmrs-db` | `openmrs-db.sql.7z`: a single-transaction `mysqldump` of the `openmrs` database, as root, with routines and triggers. Databases in `OPENMRS_DB_BACKUP_EXTRA_DATABASES` (`openmrs-db.env`) go into the same dump (`--databases`), whose `CREATE DATABASE` and `USE` lines put each back when it's restored |
+| `openmrs-db` | `openmrs-db.sql.7z`: a single-transaction `mysqldump` of the `openmrs` database, as root, with routines and triggers. Databases in `OPENMRS_DB_BACKUP_EXTRA_DATABASES` (`openmrs-db.env`) go into the same dump (`--databases`), whose `CREATE DATABASE` and `USE` lines put each back when it's restored . With `OPENMRS_DB_BACKUP_FORMAT=mysqlsh` it is `openmrs-db.mysqlsh.tar.gpg` instead: a MySQL Shell dump (`util.dumpSchemas`, with checksums) of the same databases, tarred as one directory, `openmrs-db.mysqlsh/`, and encrypted with gpg ([Backup formats](#backup-formats)) |
 | `openmrs` | `openmrs.7z`: the `openmrs-data` volume as one directory, `openmrs/`, without the distribution artifacts (the contents of `modules/`, `owa/`, `configuration/` and `frontend/`, and `.openmrs-lib-cache`, which the image puts back on every start) and without the paths in `OPENMRS_DATA_BACKUP_EXCLUDES`. Taken with OpenMRS running |
 | `biometrics` | `biometrics.db.7z`: the fingerprint templates' SQLite database, `biometrics.db`, copied whole with SQLite's online backup while the server runs (it waits for a writer's lock, up to a minute, and holds a read lock only for the local copy). The copy is staged in `.backup-staging` beside the database until it's archived. Not `biometrics-licensing`: the license's machine identity, which belongs to the host |
 | `openhim` | `openhim.archive.7z`: a `mongodump` archive of the `openhim` database, which is the transaction log, audit events and metrics. Its configuration is rebuilt on every start (`openhim-setup`, and each mediator provisions its channels and clients), so restoring it only brings back that history |
@@ -87,6 +99,31 @@ The database dump is taken with the backup image's MySQL 8.4 client, which dumps
 and MariaDB (`--column-statistics=0`). SQL Server writes each `.bak` into its own volume
 (`.backup-staging`), unencrypted beside the database's files, until it's archived; it's deleted
 then.
+
+## Backup formats
+
+`openmrs-db` can be backed up in two formats (`OPENMRS_DB_BACKUP_FORMAT` in `openmrs-db.env`):
+
+| | `sql` (default) | `mysqlsh` |
+|---|---|---|
+| File | `openmrs-db.sql.7z` | `openmrs-db.mysqlsh.tar.gpg` |
+| Made by | `mysqldump`, streamed into 7-Zip | MySQL Shell's `util.dumpSchemas` (2 threads, checksums), then `tar` into gpg |
+| Restoring Mirebalais's database (34.5 GB) at a 4 GB memory limit | 72 min | 16.5 min (UHM-3175 tracker, P4-4) |
+| Size | | 3.47 GB from 16.6 GB raw |
+| Peak disk while backing up | the archive | about twice the dump (the unencrypted dump, then its encrypted copy) |
+| Encryption | AES-256; 7-Zip's CRC; the password is on 7-Zip's command line while the dump runs | AES-256; gpg's integrity check; the password reaches gpg on a file descriptor |
+| Backup time | in each night's `backup.log` | not measured yet: the first nightly runs' `backup.log` shows `dumped`, `encrypted` and `checked` times |
+
+Use `mysqlsh` where the restore time matters (a migration, or a large database); the figures above
+compare like with like and are all there is so far. Two things to know:
+
+- **On a 5.6 or 5.7 server** MySQL Shell's consistent dump takes `FLUSH TABLES WITH READ LOCK`. It waits for
+  every running statement to finish, and blocks all writes while it waits, so a long query at backup time
+  stalls OpenMRS's writes until it ends. (8.0 and newer take `LOCK INSTANCE FOR BACKUP`, which blocks only
+  schema changes.) Set `BACKUP_SCHEDULE` for a time when nothing long runs. A `mysqlsh` backup of a 5.6
+  server restores only into 5.7 or newer: it is an upgrade path, not a same-version restore.
+- **The backups container must have MySQL Shell and gpg**: an instance not yet updated to the newer
+  `backup-tools` image fails the backup with `run pihx <instance> update to recreate it`.
 
 ## Commands
 
@@ -118,6 +155,7 @@ removes.
 
 A run directory is what `initialize --from` takes, as it is: each file is named after its service,
 and `backup.log` is ignored.
+A `openmrs-db.mysqlsh.tar.gpg` is restored by the same commands, with the same `ARCHIVE_PASSWORD`.
 
 **On the same host** (a bad deploy, a damaged database), from a run still in the volume. `initialize`
 refuses volumes that exist, so the damaged ones go first, by hand, once the copy is out and checked:

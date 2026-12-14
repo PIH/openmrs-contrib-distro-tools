@@ -7,6 +7,7 @@ services:
     environment:
       OPENMRS_DB_ROOT_PASSWORD: ${OPENMRS_DB_ROOT_PASSWORD}
       OPENMRS_DB_BACKUP_EXTRA_DATABASES: ${OPENMRS_DB_BACKUP_EXTRA_DATABASES}
+      OPENMRS_DB_BACKUP_FORMAT: ${OPENMRS_DB_BACKUP_FORMAT}
     volumes:
       - ${PIHX_TOOLS}/services/openmrs-db/scripts:/opt/backup-services/openmrs-db:ro
       - ${PIHX_TOOLS}/utils/lib/in-container:/opt/backup-lib:ro
