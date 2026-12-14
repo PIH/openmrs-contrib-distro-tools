@@ -15,7 +15,7 @@ setup() {
     cat > stub/mysqlsh <<'STUB'
 #!/bin/sh
 cat > /w/mysqlsh-stdin
-echo "$LC_ALL" > /w/mysqlsh-lc-all
+echo "$PIHX_SCHEMAS" > /w/mysqlsh-schemas
 printf '%s\n' "$@" > /w/mysqlsh-argv
 [ ! -e /w/mysqlsh-fails ] || { echo "mysqlsh: dump failed" >&2; exit 1; }
 mkdir -p "$PIHX_DUMP_DIR"
@@ -130,13 +130,13 @@ run_backup() { # [NAME=value...]
     run run_backup OPENMRS_DB_BACKUP_FORMAT=mysqlsh "OPENMRS_DB_BACKUP_EXTRA_DATABASES=extra_db"
     assert_success
     assert_equal "$(cat mysqlsh-stdin)" rootpw
-    assert_equal "$(cat mysqlsh-lc-all)" C.UTF-8
     run grep -E 'rootpw|s3cret' mysqlsh-argv
     assert_failure
     refute_output --partial s3cret
     refute_output --partial rootpw
-    # Both databases are dumped.
     grep -q -- '--passwords-from-stdin' mysqlsh-argv
+    # Both databases reach util.dumpSchemas, through the environment the JS reads.
+    assert_equal "$(cat mysqlsh-schemas)" "openmrs extra_db"
 }
 
 @test "a failing dump fails the backup and leaves no staging directory and no encrypted file" {
@@ -165,6 +165,22 @@ run_backup() { # [NAME=value...]
     assert [ -z "$(ls -A run)" ]
 }
 
+@test "an encrypt.sh that fails fails the backup with the script's own line, and leaves nothing" {
+    mkdir lib
+    cp "$UTILS/lib/in-container/decrypt.sh" lib/
+    printf '#!/bin/sh\ncat > /dev/null\necho "encrypt.sh: no" >&2\nexit 1\n' > lib/encrypt.sh
+    run --separate-stderr docker run -i --rm --entrypoint /bin/bash -u "$(id -u):$(id -g)" \
+        -e ARCHIVE_PASSWORD -e OPENMRS_DB_ROOT_PASSWORD=rootpw -e BACKUP_RUN_DIR=/w/run \
+        -e OPENMRS_DB_BACKUP_FORMAT=mysqlsh -e PATH="/stub:/usr/local/bin:/usr/bin:/bin" \
+        -e BACKUP_LIB_DIR=/w/lib \
+        -v "$REPO_ROOT/services/openmrs-db/scripts:/opt/backup-services/openmrs-db:ro" \
+        -v "$UTILS/lib/mysql:/opt/backup-mysql:ro" -v "$BATS_TEST_TMPDIR/stub:/stub:ro" \
+        -v "$BATS_TEST_TMPDIR:/w" -w /w "$MYSQL_CLIENT_IMAGE" /opt/backup-services/openmrs-db/backup.sh
+    assert_failure 1
+    echo "$stderr" | grep -qx "error: openmrs-db: encrypting the dump failed"
+    assert [ -z "$(ls -A run)" ]
+}
+
 @test "too little free space fails before mysqlsh runs, naming the bytes needed and free" {
     make_df 1000
     run --separate-stderr run_backup OPENMRS_DB_BACKUP_FORMAT=mysqlsh BACKUP_MIN_FREE=1G
@@ -184,6 +200,7 @@ run_backup() { # [NAME=value...]
     head -c 5000 /dev/zero > run-parent/p_20260101T000000Z/openmrs-db.mysqlsh.tar.gpg
     head -c 1000 /dev/zero > run-parent/p_20260102T000000Z/openmrs-db.mysqlsh.tar.gpg
     head -c 9000 /dev/zero > run-parent/p_20260103T000000Z.failed/openmrs-db.mysqlsh.tar.gpg
+    head -c 9000 /dev/zero > run-parent/p_20260104T000000Z.partial/openmrs-db.mysqlsh.tar.gpg
     make_df 1000
     run --separate-stderr docker run -i --rm --entrypoint /bin/bash -u "$(id -u):$(id -g)" \
         -e ARCHIVE_PASSWORD -e OPENMRS_DB_ROOT_PASSWORD=rootpw -e BACKUP_RUN_DIR=/w/run-parent/run \

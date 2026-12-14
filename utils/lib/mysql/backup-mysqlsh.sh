@@ -18,8 +18,9 @@
 #   BACKUP_MIN_FREE, BACKUP_PREFIX    from the backups service (its env.defaults and compose.yaml)
 #   BACKUP_LIB_DIR              where encrypt.sh and decrypt.sh are (default /opt/backup-lib)
 #
-# The passwords never reach a command line: root's goes to mysqlsh on stdin, and the archive's to
-# encrypt.sh and decrypt.sh through the environment.
+# The passwords never reach a command line: root's goes to mysqlsh on stdin (the size query below gets it
+# as MYSQL_PWD in mysql's environment, as backup-dump.sh does), and the archive's to encrypt.sh and
+# decrypt.sh through the environment.
 set -euo pipefail
 : "${DB_HOST:?}" "${MYSQL_DATABASE:?}" "${MYSQL_ROOT_PASSWORD:?}" "${BACKUP_NAME:?}"
 : "${BACKUP_RUN_DIR:?}" "${ARCHIVE_PASSWORD:?}"
@@ -60,6 +61,7 @@ estimate=''
 if [ -n "${BACKUP_PREFIX:-}" ]; then
     for run in "$backups_dir/${BACKUP_PREFIX}"_*/; do
         name=$(basename "$run")
+        # Keep in step with complete_runs in services/backups/scripts/lib.sh.
         if [[ "${name#"${BACKUP_PREFIX}_"}" =~ ^[0-9]{8}T[0-9]{6}Z$ && -f "$run$BACKUP_NAME.mysqlsh.tar.gpg" ]]; then
             previous=$run$BACKUP_NAME.mysqlsh.tar.gpg   # the names sort by time: the last is the newest
         fi
@@ -79,7 +81,8 @@ else
     [[ "$raw" =~ ^[0-9]+$ ]] || { echo "error: $BACKUP_NAME: unexpected size from $DB_HOST: '$raw'" >&2; exit 1; }
     estimate=$((raw / 10))
 fi
-# BACKUP_MIN_FREE is bytes, or with a K, M or G suffix, as in backups' backup.sh.
+# BACKUP_MIN_FREE is bytes, or with a K, M or G suffix, as in backups' backup.sh (keep in step with its
+# parsing of it, services/backups/scripts/backup.sh).
 min_free=${BACKUP_MIN_FREE:-2G}
 case "$min_free" in
     *[0-9]K) mult=1024 ;; *[0-9]M) mult=$((1024 ** 2)) ;; *[0-9]G) mult=$((1024 ** 3)) ;; *) mult=1 ;;
@@ -123,11 +126,12 @@ util.dumpSchemas(os.getenv("PIHX_SCHEMAS").split(" "), os.getenv("PIHX_DUMP_DIR"
 '
 echo "$BACKUP_NAME: dumping ${DATABASES[*]}" >&2
 start=$(date +%s)
-# LC_ALL: without a locale it knows, mysqlsh warns about its own default. Its output joins this
-# script's stderr (the run's backup.log); the dump's rows go only to the files.
+# mysqlsh's output joins this script's stderr (the run's backup.log); the dump's rows go only to the
+# files. It prints one line about a locale it can't set (en_US.UTF-8), whatever LC_ALL or LANG say; that
+# line is harmless.
 dump_status=0
 printf '%s\n' "$MYSQL_ROOT_PASSWORD" |
-    LC_ALL=C.UTF-8 mysqlsh --js --passwords-from-stdin --uri "root@$DB_HOST:3306" -e "$script" >&2 ||
+    mysqlsh --js --passwords-from-stdin --uri "root@$DB_HOST:3306" -e "$script" >&2 ||
     dump_status=$?
 # mysqlsh's password prompt has no newline; this ends its line before the next message.
 echo >&2
@@ -139,8 +143,11 @@ dumped=$(du -sb "$STAGING/$DUMP_NAME" | cut -f1)
 echo "$BACKUP_NAME: dumped ${DATABASES[*]} in $(( $(date +%s) - start )) s ($(human_size "$dumped"))" >&2
 
 start=$(date +%s)
-tar -C "$STAGING" -cf - "$DUMP_NAME" |
-    sh "$lib/encrypt.sh" --passphrase-var=ARCHIVE_PASSWORD --output="$OUTPUT"
+if ! tar -C "$STAGING" -cf - "$DUMP_NAME" |
+    sh "$lib/encrypt.sh" --passphrase-var=ARCHIVE_PASSWORD --output="$OUTPUT"; then
+    echo "error: $BACKUP_NAME: encrypting the dump failed" >&2
+    exit 1
+fi
 echo "$BACKUP_NAME: encrypted in $(( $(date +%s) - start )) s ($(human_size "$(stat -c %s "$OUTPUT")"))" >&2
 
 # Reads the whole file back, which catches a damaged write and a passphrase gpg can't use again.

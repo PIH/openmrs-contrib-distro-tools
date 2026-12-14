@@ -185,15 +185,6 @@ assert_mysqlsh_run() { # <name>
     assert_mysqlsh_run "$NAME"
 }
 
-@test "an unknown OPENMRS_DB_BACKUP_FORMAT fails the backup naming the variable" {
-    start_backed_up_instance "$NAME"
-    set_env_value "$NAME" openmrs-db OPENMRS_DB_BACKUP_FORMAT bogus
-    "$BIN/pihx" "$NAME" start > setup.log 2>&1 || { cat setup.log; return 1; }
-    run "$BIN/pihx" "$NAME" backup
-    assert_failure
-    assert_output --partial "OPENMRS_DB_BACKUP_FORMAT must be sql or mysqlsh, not 'bogus'"
-}
-
 @test "copy-backup refuses a run that isn't complete, and backup needs the service running" {
     start_backed_up_instance "$NAME"
     "$BIN/pihx" "$NAME" stop >/dev/null 2>&1

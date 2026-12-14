@@ -70,8 +70,10 @@ Its settings are in `backups.env`; they're listed in its [README](../services/ba
   password from the environment and hands it to gpg on a file descriptor, so it is on no command line.
   The dump itself is written unencrypted to a staging directory inside the run (in the backups volume,
   beside the database's disk) and is removed as soon as the encrypted file has been written and read
-  back (or if the backup fails or is killed); it is on disk unencrypted for that time, unlike the
-  streamed `.sql.7z`. `gpg --decrypt <file>` opens it on any machine.
+  back, or if the backup fails or is stopped by a signal. After a SIGKILL (or a container recreated
+  mid-run) it stays in the `.partial` run until a later run's cleanup removes that run. It is on disk
+  unencrypted for that time, unlike the streamed `.sql.7z`. `utils/decrypt.sh` opens the file
+  ([Utilities](utilities.md)), and so does a plain `gpg --decrypt <file>` on any machine.
 - **Status.** `status.json`, at the root of the volume, holds for each job its last attempt, last
   result, last error and last success; the services not backed up; and the runs and bytes waiting to
   upload. It's for monitoring to read (TASKS-603). `pihx <name> list-backups` shows it.
@@ -83,7 +85,7 @@ Each service's manifest says what happens to its data (its `backup` field,
 
 | Service | Backup |
 |---|---|
-| `openmrs-db` | `openmrs-db.sql.7z`: a single-transaction `mysqldump` of the `openmrs` database, as root, with routines and triggers. Databases in `OPENMRS_DB_BACKUP_EXTRA_DATABASES` (`openmrs-db.env`) go into the same dump (`--databases`), whose `CREATE DATABASE` and `USE` lines put each back when it's restored . With `OPENMRS_DB_BACKUP_FORMAT=mysqlsh` it is `openmrs-db.mysqlsh.tar.gpg` instead: a MySQL Shell dump (`util.dumpSchemas`, with checksums) of the same databases, tarred as one directory, `openmrs-db.mysqlsh/`, and encrypted with gpg ([Backup formats](#backup-formats)) |
+| `openmrs-db` | `openmrs-db.sql.7z`: a single-transaction `mysqldump` of the `openmrs` database, as root, with routines and triggers. Databases in `OPENMRS_DB_BACKUP_EXTRA_DATABASES` (`openmrs-db.env`) go into the same dump (`--databases`), whose `CREATE DATABASE` and `USE` lines put each back when it's restored. With `OPENMRS_DB_BACKUP_FORMAT=mysqlsh` it is `openmrs-db.mysqlsh.tar.gpg` instead: a MySQL Shell dump (`util.dumpSchemas`, with checksums) of the same databases, tarred as one directory, `openmrs-db.mysqlsh/`, and encrypted with gpg ([Backup formats](#backup-formats)) |
 | `openmrs` | `openmrs.7z`: the `openmrs-data` volume as one directory, `openmrs/`, without the distribution artifacts (the contents of `modules/`, `owa/`, `configuration/` and `frontend/`, and `.openmrs-lib-cache`, which the image puts back on every start) and without the paths in `OPENMRS_DATA_BACKUP_EXCLUDES`. Taken with OpenMRS running |
 | `biometrics` | `biometrics.db.7z`: the fingerprint templates' SQLite database, `biometrics.db`, copied whole with SQLite's online backup while the server runs (it waits for a writer's lock, up to a minute, and holds a read lock only for the local copy). The copy is staged in `.backup-staging` beside the database until it's archived. Not `biometrics-licensing`: the license's machine identity, which belongs to the host |
 | `openhim` | `openhim.archive.7z`: a `mongodump` archive of the `openhim` database, which is the transaction log, audit events and metrics. Its configuration is rebuilt on every start (`openhim-setup`, and each mediator provisions its channels and clients), so restoring it only brings back that history |
@@ -155,7 +157,8 @@ removes.
 
 A run directory is what `initialize --from` takes, as it is: each file is named after its service,
 and `backup.log` is ignored.
-A `openmrs-db.mysqlsh.tar.gpg` is restored by the same commands, with the same `ARCHIVE_PASSWORD`.
+An `openmrs-db.mysqlsh.tar.gpg` is restored by the same commands, with the same `ARCHIVE_PASSWORD`
+(its passphrase here; [MySQL Shell dumps](restore.md#mysql-shell-dumps)).
 
 **On the same host** (a bad deploy, a damaged database), from a run still in the volume. `initialize`
 refuses volumes that exist, so the damaged ones go first, by hand, once the copy is out and checked:
