@@ -86,7 +86,10 @@ incontainer_stub() { # <script> <args...>
 @test "decrypt.sh reports a damaged file the same way" {
     head -c 200000 /dev/urandom > random.bin
     incontainer encrypt.sh --passphrase-var=ARCHIVE_PASSWORD --output=random.gpg < random.bin
-    printf 'X' | dd of=random.gpg bs=1 seek=150000 conv=notrunc 2>/dev/null
+    # Byte 150000 inverted, so it always differs (writing a fixed byte leaves it unchanged 1 time in 256).
+    local byte
+    byte=$(od -An -tu1 -j150000 -N1 random.gpg | tr -d ' ')
+    printf "\\$(printf '%03o' $(( 255 - byte )))" | dd of=random.gpg bs=1 seek=150000 conv=notrunc 2>/dev/null
     run --separate-stderr incontainer decrypt.sh --passphrase-var=ARCHIVE_PASSWORD random.gpg
     assert_failure 1
     assert_equal "$stderr" "error: couldn't decrypt random.gpg (is ARCHIVE_PASSWORD right?)"
