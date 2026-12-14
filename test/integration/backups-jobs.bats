@@ -248,21 +248,24 @@ runs() { in_image -- -c 'ls /backups' | grep -v -e status.json; }
         echo secret > /backups/p_20200101T000000Z.partial/.openmrs-db.mysqlsh-staging/dump/data
         echo half > /backups/p_20200101T000000Z.partial/openmrs-db.mysqlsh.tar.gpg
         echo "started" > /backups/p_20200101T000000Z.partial/backup.log'
-    run backup_job -e BACKUP_PLAN=ok-a=script --
-    assert_success
+    # The new run fails too, so that cleanup (which runs at the end with no upload) finds no complete
+    # run and keeps the swept one.
+    run backup_job -e BACKUP_PLAN="fails=script" --
+    assert_failure
     assert_output --partial 'p_20200101T000000Z.failed: left by a backup that was killed'
     run runs
     assert_line p_20200101T000000Z.failed
     refute_line p_20200101T000000Z.partial
-    assert_line --regexp '^p_[0-9]{8}T[0-9]{6}Z$'
+    assert_line --regexp '^p_[0-9]{8}T[0-9]{6}Z\.failed$'
     run in_image -- -c 'ls -A /backups/p_20200101T000000Z.failed'
     assert_output backup.log
     run in_image -- -c 'cat /backups/p_20200101T000000Z.failed/backup.log'
     assert_line started
     assert_output --partial 'backup stopped before it finished; marked failed by the next backup run'
-    run in_image -- -c 'cat /backups/p_2*Z/backup.log | grep -c "p_20200101T000000Z.failed: left by"'
+    run in_image -- -c 'cat /backups/p_*/backup.log | grep -c "p_20200101T000000Z.failed: left by"'
     assert_output 1
 }
+
 @test "local-only cleanup deletes a stale .partial but not one newer than the newest complete run" {
     in_image -- -c 'mkdir /backups/p_20200101T000000Z.partial /backups/p_20200102T000000Z /backups/p_20200103T000000Z.partial'
     run in_image -e BACKUP_KEEP_LOCAL=3 -- /opt/backup/cleanup.sh --local-only
