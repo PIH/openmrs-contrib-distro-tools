@@ -31,6 +31,9 @@ Its settings are in `backups.env`; they're listed in its [README](../services/ba
   failed (a script failed, there wasn't room, or no service wrote anything) is renamed `<run>.failed`
   and keeps only its `backup.log`, so a job failing every night doesn't fill the disk. One script
   failing doesn't stop the others, so the log shows everything that went wrong.
+  A run killed outright (SIGKILL, an OOM kill, a container recreated mid-run) leaves its `.partial`
+  folder; the next backup run, before it starts, deletes everything in it but `backup.log`, notes there
+  that it was stopped, and renames it `.failed`.
 - **The upload job** (`BACKUP_UPLOAD_SCHEDULE`, default hourly) uploads each complete run not yet
   uploaded, oldest first, to the destination `BACKUP_UPLOAD` names; empty means no uploads. Running
   hourly, it keeps retrying after an outage until it gets through, however many days that takes. A
@@ -45,7 +48,7 @@ Its settings are in `backups.env`; they're listed in its [README](../services/ba
 - **Cleanup.** After each upload, uploaded runs are deleted from the volume except the newest
   `BACKUP_KEEP_LOCAL` (default 3); a run that isn't uploaded is never deleted. Without uploads
   (`BACKUP_UPLOAD` empty, e.g. a developer's instance), the backup job keeps the newest
-  `BACKUP_KEEP_LOCAL` runs instead. `.failed` and stale `.partial` runs older than the newest complete
+  `BACKUP_KEEP_LOCAL` runs instead. `.failed` runs (and any `.partial` one) older than the newest complete
   one are deleted too. `BACKUP_KEEP_LOCAL=all` deletes nothing.
 - **Disk space.** A run needs the size of the newest complete run (1 GiB before the first) plus
   `BACKUP_MIN_FREE` (default 2G) free in the volume, which shares the disk with the database, or it
@@ -71,7 +74,7 @@ Its settings are in `backups.env`; they're listed in its [README](../services/ba
   The dump itself is written unencrypted to a staging directory inside the run (in the backups volume,
   beside the database's disk) and is removed as soon as the encrypted file has been written and read
   back, or if the backup fails or is stopped by a signal. After a SIGKILL (or a container recreated
-  mid-run) it stays in the `.partial` run until a later run's cleanup removes that run. It is on disk
+  mid-run) it stays in the `.partial` run until the start of the next backup run, which removes it. It is on disk
   unencrypted for that time, unlike the streamed `.sql.7z`. `utils/decrypt.sh` opens the file
   ([Utilities](utilities.md)), and so does a plain `gpg --decrypt <file>` on any machine.
 - **Status.** `status.json`, at the root of the volume, holds for each job its last attempt, last
@@ -154,8 +157,8 @@ as you. That directory is what `initialize --from` takes.
 The scheduled jobs run inside the container, so they don't hold the instance lock ([One command at a
 time](instances.md#one-command-at-a-time)). Instead, `stop`, `initialize` and `destroy` stop the
 container with the rest of the instance, so nothing is backed up while an instance is stopped. An
-`update` that recreates the container during a run leaves a `.partial` run, which a later cleanup
-removes.
+`update` that recreates the container during a run leaves a `.partial` run, which the next backup run
+marks failed and empties.
 
 ## Restoring
 

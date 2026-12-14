@@ -5,7 +5,7 @@
 #   --uploaded    uploads configured: deletes complete runs that are uploaded, except the newest
 #                 BACKUP_KEEP_LOCAL complete ones; one not uploaded is never deleted
 # Both also delete .failed and .partial runs older than the newest complete run (a run in progress is
-# always newer). BACKUP_KEEP_LOCAL=all deletes nothing.
+# always newer; backup.sh already marks a killed run .failed before starting). BACKUP_KEEP_LOCAL=all deletes nothing.
 # azcopy's logs and job plans (upload-azure.sh) older than 14 days are deleted too (whatever the mode).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

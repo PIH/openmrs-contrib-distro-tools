@@ -13,8 +13,9 @@
 #   BACKUP_MIN_FREE           free space left after the run: bytes, or with a K, M or G suffix (default 2G)
 #   BACKUP_KEEP_LOCAL, BACKUP_UPLOAD  with no upload destination, cleanup runs at the end (cleanup.sh --local-only)
 # One run at a time (/backups/.backup.lock): a run that starts while another is going exits at once
-# with an error line, leaving status.json to the run in progress. Cleanup relies on this: a .partial
-# run it finds is stale, never one in progress.
+# with an error line, leaving status.json to the run in progress. So a .partial run found once the lock
+# is held is stale, never one in progress: this script marks each failed and empties it before starting
+# (cleanup relies on it too).
 set -uo pipefail
 HERE=$(dirname "${BASH_SOURCE[0]}")
 source "$HERE/lib.sh"
@@ -51,6 +52,20 @@ digits=${min_free%[KMG]}
 [[ "$digits" =~ ^[0-9]{1,12}$ ]] || abort "BACKUP_MIN_FREE must be a byte count, or one with a K, M or G suffix, not '$min_free'"
 MIN_FREE_BYTES=$((10#$digits * mult))
 
+# The lock is ours, so a .partial run in the volume was left by one that was killed (SIGKILL, an OOM
+# kill, a container recreated mid-run), never one in progress. It is marked failed and emptied now, not
+# left to cleanup: it may hold an unencrypted dump, and a disk it fills would fail this run's space check.
+swept=()
+for d in "$BACKUPS_DIR/$BACKUP_PREFIX"_*.partial/; do
+    [ -d "$d" ] || continue
+    d=${d%/}
+    find "$d" -mindepth 1 -maxdepth 1 ! -name backup.log -exec rm -rf {} +
+    RUN_LOG="$d/backup.log" log "backup stopped before it finished; marked failed by the next backup run"
+    mv "$d" "${d%.partial}.failed"
+    swept+=("$(basename "${d%.partial}.failed")")
+done
+unset RUN_LOG
+
 run=$(run_name)
 RUN_DIR="$BACKUPS_DIR/$run.partial"
 failures=()
@@ -71,6 +86,7 @@ mkdir "$RUN_DIR" || abort "couldn't create $RUN_DIR"
 RUN_LOG="$RUN_DIR/backup.log"
 export RUN_LOG
 log "backup $run started"
+for name in ${swept[@]+"${swept[@]}"}; do log "$name: left by a backup that was killed; its files are removed"; done
 
 if [ "$free" -lt "$needed" ]; then
     failures+=("not enough free space in $BACKUPS_DIR: $free bytes free, $needed needed (the newest run, plus BACKUP_MIN_FREE)")

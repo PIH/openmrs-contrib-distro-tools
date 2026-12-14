@@ -36,8 +36,8 @@ fi
 
 DATABASES=("$MYSQL_DATABASE" ${EXTRA[@]+"${EXTRA[@]}"})
 OUTPUT="$BACKUP_RUN_DIR/$BACKUP_NAME.mysqlsh.tar.gpg"
-# Inside the run, so that a run that is killed and cleaned up as .partial takes it too. Its leading dot
-# keeps the backups service from counting it as the service's backup.
+# Inside the run, so that the next backup run, which empties a run left .partial, takes it too. Its
+# leading dot keeps the backups service from counting it as the service's backup.
 STAGING="$BACKUP_RUN_DIR/.$BACKUP_NAME.mysqlsh-staging"
 DUMP_NAME=$BACKUP_NAME.mysqlsh
 
