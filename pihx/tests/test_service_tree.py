@@ -284,8 +284,8 @@ class ServiceTreeTest(unittest.TestCase):
                   "openmrs-db.percona.tar.gz", "openmrs-db.percona.tgz", "openmrs-db.percona.tar"],
                  "restore/percona.yaml", "restore/reset-accounts.yaml"),
                 (["openmrs-db.datadir/"], "restore/datadir.yaml", "restore/reset-accounts.yaml"),
-                (["openmrs-db.mysqlsh/", "openmrs-db.mysqlsh.tar", "openmrs-db.mysqlsh.tar.gpg"],
-                 "restore/mysqlsh.yaml", None)],
+                (["openmrs-db.mysqlsh/", "openmrs-db.mysqlsh.tar"], "restore/mysqlsh.yaml", None),
+                (["openmrs-db.mysqlsh.tar.gpg"], "restore/mysqlsh.yaml", "restore/mysqlsh-gpg.yaml")],
             "openmrs": [
                 (["openmrs.7z", "openmrs.tar.gz", "openmrs.tgz", "openmrs.tar", "openmrs.zip"],
                  "restore/archive.yaml", None),

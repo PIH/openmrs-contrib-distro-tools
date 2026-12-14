@@ -344,6 +344,35 @@ class InitializeCommandTest(InitializeTest):
                 self.assertNotIn("s3cret", err)
                 self.assertEqual(self.up_calls(), [])
 
+    def test_prepare_readies_only_the_images_the_overlays_name_and_passes_their_references(self):
+        write(self.tools / "services" / "db" / "restore" / "prepare", "")
+        write(self.tools / "images" / "backup-tools" / "Dockerfile", "FROM alpine\n")
+        overlay = self.tools / "services" / "db" / "restore" / "dump.yaml"
+        # No image of this repo in the overlay: nothing is readied, and the hook gets no reference.
+        status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 0, err)
+        self.assertNotIn("PIHX_IMAGE_BACKUP_TOOLS", self.hook_envs["prepare"])
+        # One that names it: made ready before the hook runs, and its reference is the hook's.
+        overlay.write_text("services:\n  db:\n    image: ${PIHX_IMAGE_BACKUP_TOOLS:?}\n")
+        with mock.patch.object(initialize.images_module, "ensure_named") as ensure, \
+                mock.patch.object(initialize.images_module, "_tag", return_value="abc123"):
+            status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 0, err)
+        ensure.assert_called_once()
+        self.assertEqual(self.hook_envs["prepare"]["PIHX_IMAGE_BACKUP_TOOLS"],
+                         "partnersinhealth/backup-tools:abc123")
+
+    def test_an_image_that_cant_be_made_ready_fails_before_the_hook_runs(self):
+        write(self.tools / "services" / "db" / "restore" / "prepare", "")
+        self.hook_envs.clear()
+        error = initialize.images_module.ImageError("couldn't pull x")
+        with mock.patch.object(initialize.images_module, "ensure_named", side_effect=error):
+            status, _, err = self.run_pihx("kz", "initialize", "--from", str(self.folder))
+        self.assertEqual(status, 1)
+        self.assertIn("couldn't pull x. Nothing was changed.", err)
+        self.assertNotIn("prepare", self.hook_envs)
+        self.assertEqual(self.up_calls(), [])
+
     def test_a_failing_finish_is_cleaned_up_like_a_failed_restore(self):
         write(self.tools / "services" / "db" / "restore" / "finish", "")
         db_env = self.home / "kz" / "db.env"

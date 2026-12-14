@@ -176,6 +176,38 @@ assert_mysqlsh_run() { # <name>
     assert_mysqlsh_run "$NAME"
 }
 
+# The rows of the openmrs and extra_db databases in fingerprint <file>.
+rows_of() { # <file>
+    fingerprint_section "$1" rows | grep -E '^(openmrs|extra_db)\.'
+}
+
+# The whole path once: the backups service writes the run (a dump with checksum: true, encrypted), and
+# initialize --from that run restores it. The restore's own cases are in mysqlsh-restore.bats.
+@test "a MySQL Shell backup run copied out restores into a new 8.4 instance with the same rows, extra database included" {
+    export BACKUP_ARCHIVE_PASSWORD=s3cret-mysqlsh-e2e-pw
+    start_mysqlsh_backup_instance "$NAME" 8.4
+    docker exec "$NAME-openmrs-db" mysql -h127.0.0.1 -uroot -popenmrs -e \
+        'CREATE TABLE extra_db.marker2 (id INT PRIMARY KEY); INSERT INTO extra_db.marker2 VALUES (2), (3);' 2>/dev/null
+    MYSQL_PASSWORD=openmrs "$UTILS/fingerprint.sh" --container="$NAME-openmrs-db" --output=before.txt
+    run "$BIN/pihx" "$NAME" backup
+    assert_success
+    run "$BIN/pihx" "$NAME" copy-backup latest --to=out
+    assert_success
+    run ls out
+    assert_output $'backup.log\nopenmrs-db.mysqlsh.tar.gpg'
+
+    "$BIN/pihx" "$RESTORED" create --services=openmrs-db >/dev/null
+    set_env_value "$RESTORED" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
+    mysql_84_options >> "$(env_file_of "$RESTORED" openmrs-db)"
+    ARCHIVE_PASSWORD="$BACKUP_ARCHIVE_PASSWORD" run timeout 300 "$BIN/pihx" "$RESTORED" initialize --from out
+    assert_success
+    "$BIN/pihx" "$RESTORED" start > setup.log 2>&1 || { cat setup.log; return 1; }
+    wait_for_mysql "$RESTORED-openmrs-db" root openmrs
+    MYSQL_PASSWORD=openmrs "$UTILS/fingerprint.sh" --container="$RESTORED-openmrs-db" --output=after.txt
+    assert_equal "$(rows_of after.txt)" "$(rows_of before.txt)"
+    rows_of after.txt | grep -qx 'extra_db.marker2 2'
+}
+
 @test "OPENMRS_DB_BACKUP_FORMAT=mysqlsh on a 5.6 instance backs up too (MySQL Shell takes FLUSH TABLES WITH READ LOCK there)" {
     start_mysqlsh_backup_instance "$NAME" 5.6
     run "$BIN/pihx" "$NAME" backup

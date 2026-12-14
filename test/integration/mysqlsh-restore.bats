@@ -6,7 +6,13 @@
 
 load ../helpers
 
+IMAGE="partnersinhealth/backup-tools:$("$REPO_ROOT/utils/hash-directory.sh" "$REPO_ROOT/images/backup-tools")"
+
+# The backup-tools image at this checkout's tag, published or built here (as pihx would): utils/encrypt.sh
+# and the encrypted entries' restore run in it.
 setup_file() {
+    docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull -q "$IMAGE" >/dev/null 2>&1 \
+        || docker build -q -t "$IMAGE" "$REPO_ROOT/images/backup-tools" >/dev/null
     export SRC_DB="$(file_res src)"
     start_source_db "$SRC_DB"
 }
@@ -365,14 +371,23 @@ database_rows() { # <file> <db>
 
 # --- an encrypted dump (openmrs-db.mysqlsh.tar.gpg, what the nightly backup writes) ----------------
 
+# Encrypts <path> (a file, or a directory, tarred) to <out file> with utils/encrypt.sh; its output is shown
+# only if that fails.
+encrypt_to() { # <out file> <password> <path>
+    local log
+    if ! log=$(ARCHIVE_PASSWORD=$2 "$UTILS/encrypt.sh" "$3" --to="$1" 2>&1) || [ ! -s "$1" ]; then
+        printf 'encrypting %s failed:\n%s\n' "$3" "$log" >&2
+        return 1
+    fi
+}
+
 # Dumps <schemas> (default openmrs) of <source container> as mysqlsh_dump does, into a directory named
 # openmrs-db.mysqlsh, and writes it to <out file> as the nightly backup does: a tar of that one
 # directory, encrypted with gpg (utils/encrypt.sh, which uses the same encrypt.sh as the backup).
 encrypted_mysqlsh_dump() { # <source container> <out file> <password> [schemas...]
     local src=$1 out=$2 password=$3; shift 3
     mysqlsh_dump "$src" openmrs-db.mysqlsh "$@"
-    ARCHIVE_PASSWORD=$password "$UTILS/encrypt.sh" openmrs-db.mysqlsh --to="$out" >/dev/null 2>&1
-    [ -s "$out" ]
+    encrypt_to "$out" "$password" openmrs-db.mysqlsh
 }
 
 @test "an encrypted dump of an 8.4 server, extra database included, restores into 8.4, its password on no command line" {
@@ -454,10 +469,11 @@ encrypted_mysqlsh_dump() { # <source container> <out file> <password> [schemas..
 
 @test "an encrypted tar that holds no MySQL Shell dump is refused before creating anything" {
     mkdir notadump && echo x > notadump/f
-    ARCHIVE_PASSWORD=some-pw "$UTILS/encrypt.sh" notadump --to=notadump.tar.gpg >/dev/null 2>&1
+    encrypt_to notadump.tar.gpg some-pw notadump
     ARCHIVE_PASSWORD=some-pw restore_mysqlsh notadump.tar.gpg create_instance_84
     assert_failure
     assert_output --partial "isn't a MySQL Shell dump"
     run instance_volumes
     assert_output ''
+    assert_no_leftovers "$NAME"
 }

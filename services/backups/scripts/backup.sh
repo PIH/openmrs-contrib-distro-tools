@@ -42,6 +42,7 @@ error=$(prefix_error); [ -z "$error" ] || abort "$error"
 if [ -z "${BACKUP_PLAN:-}" ]; then abort "BACKUP_PLAN is empty: pihx sets it from the instance's services"; fi
 SERVICES_DIR="${BACKUP_SERVICES_DIR:-/opt/backup-services}"
 MIN_RUN_BYTES=$((1024 * 1024 * 1024))
+# (utils/lib/mysql/backup-mysqlsh.sh repeats this parsing of BACKUP_MIN_FREE: keep it in step.)
 min_free=${BACKUP_MIN_FREE:-2G}
 case "$min_free" in
     *[0-9]K) mult=1024 ;; *[0-9]M) mult=$((1024 ** 2)) ;; *[0-9]G) mult=$((1024 ** 3)) ;; *) mult=1 ;;
