@@ -81,7 +81,7 @@ and `test/static/services.bats` check every service in the tree against the conv
 | `capture-env` | Name prefixes (e.g. `[OMRS_EXTRA_]`). At `create` and `add-service`, a variable in your environment with such a prefix goes into the service's `.env` even though no default or compose file names it |
 | `job` | `true` for a job: `start` doesn't bring it up and `run-service` runs it holding the instance lock |
 | `backup` | What happens to its data ([Backup](#backup)): `scripts/backup.sh`, its backup script (always that name), which the `backups` service runs; `none`, nothing to back up; or absent, not backed up (yet), which each backup run names |
-| `restore` | What `initialize` accepts, as a list of entries: `names` (the entries of the `--from` directory), `overlay` (a compose file under `restore/`) and optionally `after` (another, run after it, e.g. an account reset) |
+| `restore` | What `initialize` accepts, as a list of entries: `names` (the entries of the `--from` directory), `overlay` (a compose file under `restore/`) and optionally `after` (another, a later compose file for the same `up`, so it may add a step or override one, e.g. an account reset run after the restore) |
 
 ```yaml
 description: The OpenMRS database (MySQL or MariaDB), and the setup that makes sure its accounts exist
