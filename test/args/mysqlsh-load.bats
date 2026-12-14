@@ -15,7 +15,9 @@ setup() {
 cat > /dev/null
 printf "Please provide the password for 'root@db:3306': "
 echo "Loading DDL and Data from '/staging/dump' using 2 threads." >&2
+[ -z "${STUB_CHECKSUM:-}" ] || printf '\npihx-checksum: %s\n' "$STUB_CHECKSUM"
 [ -z "${STUB_WARNINGS:-}" ] || echo "$STUB_WARNINGS warnings were reported during the load." >&2
+[ -z "${STUB_MISMATCH:-}" ] || echo "Util.loadDump: Checksum verification failed (MYSQLSH 53031)" >&2
 exit "${STUB_STATUS:-0}"
 STUB
     # The hand-over after the load (import/hand-routines-to-account.sh) asks mysql for the server's
@@ -85,4 +87,25 @@ STUB
     assert_line 'pihx-restore: error: openmrs@bad_two@1.tsv.zst is cut short or damaged'
     refute_output --partial 'good'
     refute_output --partial 'Loading the MySQL Shell dump'
+}
+
+# The JS turns loadDump's checksum option on only for a dump with checksums, loaded under its own
+# schema name, and says which on a line the loader turns into its own.
+@test "the loader says whether the loaded rows were checked against the dump's checksums" {
+    STUB_CHECKSUM=on run_load '2>/dev/null'
+    assert_line '[exit 0]'
+    assert_line "pihx-restore: The loaded rows match the dump's checksums"
+    STUB_CHECKSUM=none run_load '2>/dev/null'
+    assert_line "pihx-restore: The dump has no checksums, so the loaded rows weren't checked against it"
+    STUB_CHECKSUM=renamed run_load '2>/dev/null'
+    assert_line --partial "pihx-restore: The loaded rows weren't checked against the dump's checksums"
+    run_load '2>/dev/null'
+    refute_output --partial 'checksums'
+}
+
+@test "a checksum mismatch fails the load with its own message" {
+    STUB_CHECKSUM=on STUB_MISMATCH=1 STUB_STATUS=1 run_load '2>&1 >/dev/null'
+    assert_line --partial "pihx-restore: error: the loaded rows don't match the dump's checksums"
+    refute_line --partial 'util.loadDump failed'
+    assert_line '[exit 1]'
 }

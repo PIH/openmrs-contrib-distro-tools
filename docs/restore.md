@@ -235,8 +235,14 @@ loader's own lines and keeps MySQL Shell's output, which can quote rows, in
 `util.loadDump` loads each data file with `LOAD DATA ... REPLACE`: a row whose key is already in the
 table replaces it, and a value cut to fit its column is a warning, not an error. `initialize` prints
 how many warnings there were (`load-mysqlsh-dump: util.loadDump reported <n> warning(s) ...`); the
-warnings themselves are in the log. The load's last line says how long it took, the check and the
-definers' hand-over included.
+warnings themselves are in the log.
+A dump made with checksums (`util.dumpSchemas`' `checksum: true`, as the nightly backup is) is
+checked after the load: each table's rows against the dump's checksums. A mismatch fails the restore
+(`load-mysqlsh-dump: error: the loaded rows don't match the dump's checksums ...`). Each checksum
+covers the key range its data file held when it was dumped, so a changed row is caught, but a row
+added outside that range is not. `initialize` prints whether the check ran (`The loaded rows match
+the dump's checksums`, or `The dump has no checksums ...`).
+The load's last line says how long it took, the check and the definers' hand-over included.
 `pihx <name> openmrs-db restore-progress` shows how big `db-data` has grown, beside the size of the
 dump's rows.
 

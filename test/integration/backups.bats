@@ -205,6 +205,7 @@ rows_of() { # <file>
     mysql_84_options >> "$(env_file_of "$RESTORED" openmrs-db)"
     ARCHIVE_PASSWORD="$BACKUP_ARCHIVE_PASSWORD" run timeout 300 "$BIN/pihx" "$RESTORED" initialize --from out
     assert_success
+    assert_output --partial "load-mysqlsh-dump: The loaded rows match the dump's checksums"
     "$BIN/pihx" "$RESTORED" start > setup.log 2>&1 || { cat setup.log; return 1; }
     wait_for_mysql "$RESTORED-openmrs-db" root openmrs
     MYSQL_PASSWORD=openmrs "$UTILS/fingerprint.sh" --container="$RESTORED-openmrs-db" --output=after.txt

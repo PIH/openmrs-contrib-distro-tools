@@ -27,14 +27,15 @@ teardown() {
 # Dumps <schemas> (default openmrs) of the server in <source container> with MySQL Shell's
 # util.dumpSchemas into <out dir>, under the current directory: MYSQL_CLIENT_IMAGE's mysqlsh, on the
 # source's network, as the caller, the root password on stdin. Its output is shown only if it fails.
+# DUMP_CHECKSUM=1 adds checksum: true, as the nightly backup does.
 mysqlsh_dump() { # <source container> <out dir> [schemas...]
-    local src=$1 out=$2 schemas log; shift 2
+    local src=$1 out=$2 schemas log options="threads: 2${DUMP_CHECKSUM:+, checksum: true}"; shift 2
     [ $# -gt 0 ] || set -- openmrs
     schemas=$(printf "'%s'," "$@")
     if ! log=$(printf '%s\n' openmrs | docker run --rm -i --network "container:$src" --user "$(id -u):$(id -g)" \
             -e MYSQLSH_USER_CONFIG_HOME=/tmp -v "$PWD:/out" --entrypoint mysqlsh "$MYSQL_CLIENT_IMAGE" \
             --js --passwords-from-stdin --uri root@127.0.0.1:3306 \
-            -e "util.dumpSchemas([${schemas%,}], '/out/$out', {threads: 2})" 2>&1); then
+            -e "util.dumpSchemas([${schemas%,}], '/out/$out', {$options})" 2>&1); then
         printf 'mysqlsh_dump of %s failed:\n%s\n' "$src" "$log" >&2
         return 1
     fi
@@ -202,6 +203,7 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     assert_success
     assert_output --partial 'load-mysqlsh-dump: Loading the MySQL Shell dump with'
     assert_output --partial 'load-mysqlsh-dump: Loaded in'
+    assert_output --partial "load-mysqlsh-dump: The dump has no checksums, so the loaded rows weren't checked against it"
     refute_output --partial 'Loading DDL and Data'
     local log="$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log"
     run stat -c %a "$log"
@@ -311,6 +313,32 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     refute_output --partial 'Invalid utf8mb4'
     refute_output --partial 'LOAD DATA'
     grep -q 'Invalid utf8mb4 character string' "$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log"
+    # The source is named under the same prefix as the instance: gone first, so it isn't counted.
+    docker rm -f "$src" >/dev/null
+    docker volume rm "$src-data" >/dev/null
+    assert_no_leftovers "$NAME"
+}
+
+# A dump made with checksums (as the nightly backup is) is checked after the load. A row changed in a
+# data file loads without an error, and zstd -t passes the file: only the checksum catches it.
+@test "a row changed in a dump with checksums fails initialize, which removes what it made" {
+    local src chunk
+    src="$(res src84)"
+    start_source_db "$src" mysql:8.4
+    mysql_exec "$src" openmrs "
+        CREATE TABLE openmrs.visit (id INT PRIMARY KEY, note VARCHAR(10));
+        INSERT INTO openmrs.visit VALUES (1, 'a'), (2, 'b'), (3, 'c');"
+    DUMP_CHECKSUM=1 mysqlsh_dump "$src" dump
+    cp -r dump changed
+    chunk=$(ls -S changed/openmrs@visit@*.zst | head -1)
+    docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/changed:/dump" --entrypoint sh "$MYSQL_CLIENT_IMAGE" \
+        -c 'zstd -dcq "$1" | sed "s/\tb\$/\tx/" > /tmp/rows && zstd -qf /tmp/rows -o "$1"' \
+        _ "/dump/$(basename "$chunk")"
+
+    restore_mysqlsh changed create_instance_84
+    assert_failure
+    assert_output --partial "load-mysqlsh-dump: error: the loaded rows don't match the dump's checksums"
+    grep -q 'Checksum verification failed' "$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log"
     # The source is named under the same prefix as the instance: gone first, so it isn't counted.
     docker rm -f "$src" >/dev/null
     docker volume rm "$src-data" >/dev/null

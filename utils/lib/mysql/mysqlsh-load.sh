@@ -76,6 +76,12 @@ echo "pihx-restore: Loading the MySQL Shell dump with $threads threads"
 #   one from a newer MySQL).
 # - progressFile: where a load resumes from, and what its progress is read from.
 # - showProgress false: no progress bar in the log initialize keeps.
+# - checksum, when the dump has checksums (its @.json says so; util.dumpSchemas' checksum: true, as
+#   the nightly backup makes): after the load, each table's rows are checked against the dump's
+#   checksums, and a mismatch fails the load. loadDump refuses the option for a dump without them.
+#   Not with schema: MySQL Shell 8.4.10 then looks for the dump's own schema name and fails.
+#   The JS prints which it did on a line of its own ("pihx-checksum: on|none|renamed"), for the
+#   lines below.
 export PIHX_DUMP_DIR=$dump_dir PIHX_THREADS=$threads PIHX_PROGRESS_FILE=$progress_file \
     PIHX_SCHEMA=$schema
 # shellcheck disable=SC2016 # JS, not shell: its values come from the environment.
@@ -84,6 +90,10 @@ var options = {threads: parseInt(os.getenv("PIHX_THREADS")), deferTableIndexes: 
                skipBinlog: true, analyzeTables: "on", ignoreVersion: true,
                progressFile: os.getenv("PIHX_PROGRESS_FILE"), showProgress: false};
 if (os.getenv("PIHX_SCHEMA")) options.schema = os.getenv("PIHX_SCHEMA");
+var meta = JSON.parse(os.loadTextFile(os.getenv("PIHX_DUMP_DIR") + "/@.json"));
+var checksum = !meta.checksum ? "none" : options.schema ? "renamed" : "on";
+if (checksum == "on") options.checksum = true;
+println("\npihx-checksum: " + checksum);
 util.loadDump(os.getenv("PIHX_DUMP_DIR"), options);
 '
 # MySQL Shell's output, both streams in one, is also copied to a file in this container, for the
@@ -101,9 +111,23 @@ printf '%s\n' "$MYSQL_ROOT_PASSWORD" |
 # which shows only lines that start with "pihx-restore: ", wouldn't show it. This ends that line.
 echo
 if [ "$load_status" -ne 0 ]; then
-    echo "pihx-restore: error: util.loadDump failed; MySQL Shell's messages are in this container's log" >&2
+    if grep -q 'Checksum verification failed' "$mysqlsh_output"; then
+        echo "pihx-restore: error: the loaded rows don't match the dump's checksums (a data file was" \
+            "changed after the dump was made); MySQL Shell's messages are in this container's log" >&2
+    else
+        echo "pihx-restore: error: util.loadDump failed; MySQL Shell's messages are in this container's log" >&2
+    fi
     exit 1
 fi
+case "$(grep -o '^pihx-checksum: [a-z]*' "$mysqlsh_output" | tail -n 1)" in
+    'pihx-checksum: on')
+        echo "pihx-restore: The loaded rows match the dump's checksums" ;;
+    'pihx-checksum: none')
+        echo "pihx-restore: The dump has no checksums, so the loaded rows weren't checked against it" ;;
+    'pihx-checksum: renamed')
+        echo "pihx-restore: The loaded rows weren't checked against the dump's checksums: MySQL Shell" \
+            "can't check them when it loads a schema under another name" ;;
+esac
 # util.loadDump loads each chunk with LOAD DATA ... REPLACE: a row whose key is already there
 # replaces it, and a value cut to fit its column is a warning, not an error. Its last lines count
 # the warnings ("<n> warnings were reported during the load."): that number is printed, never a
