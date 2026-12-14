@@ -48,3 +48,13 @@ load ../helpers
         "$REPO_ROOT/.github/workflows/build-images.yml"
     assert_success
 }
+
+@test "backup-tools installs MySQL Shell (pinned by SHA-256) and gnupg" {
+    local dockerfile="$REPO_ROOT/images/backup-tools/Dockerfile"
+    run grep -E '^ARG MYSQL_SHELL_SHA256=[0-9a-f]{64}$' "$dockerfile"
+    assert_success
+    run grep -F 'ln -s /opt/mysql-shell/bin/mysqlsh /usr/local/bin/mysqlsh' "$dockerfile"
+    assert_success
+    run grep -E 'apt-get install .*[ ]gnupg[ ]' "$dockerfile"
+    assert_success
+}
