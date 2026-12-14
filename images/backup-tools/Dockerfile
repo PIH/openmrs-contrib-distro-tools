@@ -71,7 +71,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends bzip2 && rm -rf
 # MySQL Shell (mysqlsh), for dumps of MySQL 8.x servers. Oracle publishes no .deb for Ubuntu 26.04, so this is its
 # generic Linux tarball (glibc 2.28 or newer, bundles its own Python). The SHA-256 was computed from the download
 # and cross-checked against the MD5 on Oracle's download page and the tarball's .asc signature, which verifies
-# with the MySQL signing key named above (BCA43417C3B485DD128EC6D4B7B3B788A8D3785C). To update: take a newer
+# with the MySQL signing key named above (BCA43417C3B485DD128EC6D4B7B3B788A8D3785C; gpg reports that key as
+# expired as of 2026-12-14, while the signature itself is good). To update: take a newer
 # version, check its signature and MD5 the same way, and compute the SHA-256.
 ARG MYSQL_SHELL_VERSION=8.4.10
 ARG MYSQL_SHELL_SHA256=b73c90f5e5c5e40b6bfc203eb829a7b5f8c9dc3c3185d4caf74fa9bf41d7a169
@@ -88,9 +89,9 @@ LABEL authors="Michael Seaton <mseaton@pih.org>"
 # Tools for the backups service (services/backups). Holds tools only; the backup logic lives in this
 # repo (services/backups/scripts/, each service's scripts/backup.sh) and is mounted into the container.
 # amd64 only (platforms): Oracle publishes its MySQL client .deb files for amd64 only. On PATH: bash, tar,
-# 7z (7-Zip), mysqldump and mysql, mysqlsh (MySQL Shell), gpg, pg_dump and psql, sqlite3, mongodump and mongorestore, sqlcmd, jq, GNU coreutils
-# (df/du/stat), flock (util-linux), azcopy and supercronic. tzdata supplies /usr/share/zoneinfo so TZ is
-# honored by date and supercronic.
+# 7z (7-Zip), mysqldump and mysql, mysqlsh (MySQL Shell), gpg, pg_dump and psql, sqlite3, mongodump and
+# mongorestore, sqlcmd, jq, GNU coreutils (df/du/stat), flock (util-linux), azcopy and supercronic. tzdata
+# supplies /usr/share/zoneinfo so TZ is honored by date and supercronic.
 # Ubuntu 26.04 ships uutils' Rust coreutils as the default; coreutils-from-gnu switches back to GNU's, which
 # the scripts were written and tested against (the swap removes an essential package, hence the flag).
 # mysqldump is Oracle's MySQL 8.4 LTS client (the .deb files fetched above); apt installs what they need
