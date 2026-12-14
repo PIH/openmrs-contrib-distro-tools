@@ -131,10 +131,12 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     view_collation=$(mysql_exec "$src" openmrs "SELECT collation_connection FROM information_schema.views WHERE table_schema = 'openmrs' AND table_name = 'visit_ids'")
     [ -n "$view_collation" ]
     fingerprint_source "$src" before.txt
-    mysqlsh_dump "$src" dump
+    # With checksums, as the nightly backup makes: the zero date loads unchanged, so they match.
+    DUMP_CHECKSUM=1 mysqlsh_dump "$src" dump
 
     restore_mysqlsh dump create_instance_84
     assert_success
+    assert_output --partial "load-mysqlsh-dump: The loaded rows match the dump's checksums"
     assert_output --partial "load-mysqlsh-dump: Handing 3 routines, triggers and views of openmrs to openmrs (root@localhost's routines and triggers, and those and views whose definer is one of 1 account(s) this server doesn't have)"
     fingerprint_instance after.txt
     run fingerprint_section before.txt rows
@@ -447,7 +449,7 @@ encrypted_mysqlsh_dump() { # <source container> <out file> <password> [schemas..
 }
 
 # The cross-version case: a 5.6 source's dump, encrypted, into 8.4 (the fixture of the unencrypted
-# 5.6 test above, smaller).
+# 5.6 test above, smaller), made with checksums as the nightly backup is: they match after the load.
 @test "an encrypted dump of a 5.6 server restores into 8.4 with the same rows and objects" {
     local src
     src="$(res src56)"
@@ -459,10 +461,11 @@ encrypted_mysqlsh_dump() { # <source container> <out file> <password> [schemas..
         CREATE DEFINER='legacy'@'%' FUNCTION openmrs.answer() RETURNS INT DETERMINISTIC RETURN 42;
         CREATE DEFINER='legacy'@'%' SQL SECURITY DEFINER VIEW openmrs.visit_ids AS SELECT id FROM openmrs.visit;" 2>/dev/null
     fingerprint_source "$src" before.txt
-    encrypted_mysqlsh_dump "$src" openmrs-db.mysqlsh.tar.gpg s3cret-56-pw
+    DUMP_CHECKSUM=1 encrypted_mysqlsh_dump "$src" openmrs-db.mysqlsh.tar.gpg s3cret-56-pw
 
     ARCHIVE_PASSWORD=s3cret-56-pw restore_mysqlsh openmrs-db.mysqlsh.tar.gpg create_instance_84
     assert_success
+    assert_output --partial "load-mysqlsh-dump: The loaded rows match the dump's checksums"
     fingerprint_instance after.txt
     run fingerprint_section before.txt rows
     assert_output "$(fingerprint_section after.txt rows)"
