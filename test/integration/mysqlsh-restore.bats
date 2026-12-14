@@ -152,7 +152,11 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     start_source_db "$src" mysql:8.4
     mysql_exec "$src" openmrs "
         CREATE TABLE openmrs.visit (id INT PRIMARY KEY, note VARCHAR(10));
-        INSERT INTO openmrs.visit VALUES (1, 'a'), (2, 'b'), (3, NULL);"
+        INSERT INTO openmrs.visit VALUES (1, 'a'), (2, 'b'), (3, NULL);
+        CREATE USER 'reporting'@'localhost';
+        CREATE DEFINER='reporting'@'localhost' VIEW openmrs.visit_notes (visit, remark)
+            AS SELECT id, note FROM openmrs.visit;
+        DROP USER 'reporting'@'localhost';"
     fingerprint_source "$src" before.txt
     mysqlsh_dump "$src" dump
 
@@ -162,6 +166,11 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     run openmrs_rows before.txt
     assert_output "$(openmrs_rows after.txt)"
     assert_output --partial 'openmrs.visit 3'
+    # On 8.x a view's own column list isn't in information_schema's view_definition: the handed-over
+    # view keeps its columns' names.
+    start_restored
+    run mysql_exec "$NAME-openmrs-db" openmrs "SELECT definer FROM information_schema.views WHERE table_schema = 'openmrs' AND table_name = 'visit_notes'; SELECT remark FROM openmrs.visit_notes WHERE visit = 2"
+    assert_output $'openmrs@%\nb'
 }
 
 @test "a .tar of the dump directory restores" {

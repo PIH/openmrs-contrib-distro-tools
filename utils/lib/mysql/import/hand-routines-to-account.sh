@@ -128,28 +128,39 @@ sql_name() { printf '%s' "${1//\`/\`\`}"; }
 # fails on one whose definer doesn't exist. information_schema has no algorithm: it is read from
 # SHOW CREATE VIEW, whose text starts "CREATE ALGORITHM=<algorithm> ". ALTER VIEW records the
 # session's character_set_client and collation_connection as the view's, so each statement first
-# sets the view's own, as mysqldump does (a 5.6 view's may be utf8 or latin1).
+# sets the view's own, as mysqldump does (a 5.6 view's may be utf8 or latin1). On 8.x a view's own
+# column list (`VIEW v (a, b) AS ...`) isn't in its view_definition, whose select keeps the names it
+# would give, so the statement names the view's columns as information_schema.columns lists them
+# (on 5.x, where the list is in the select already, they are the same names).
 while IFS= read -r view; do
     [ -n "$view" ] || continue
     algorithm=$(as_root mysql -N -B -e "SHOW CREATE VIEW \`$(sql_name "$db")\`.\`$(sql_name "$view")\`" |
         sed -n 's/^[^\t]*\tCREATE ALGORITHM=\([A-Z]*\) .*/\1/p')
     as_root mysql -N -B --raw -e "
-        SELECT CONCAT('SET character_set_client = ', QUOTE(character_set_client),
-                      ', collation_connection = ', QUOTE(collation_connection), ';\n',
+        SET SESSION group_concat_max_len = 1048576;
+        SELECT CONCAT('SET character_set_client = ', QUOTE(v.character_set_client),
+                      ', collation_connection = ', QUOTE(v.collation_connection), ';\n',
                       'ALTER ALGORITHM=${algorithm:-UNDEFINED} DEFINER=\`$(sql_string "$(sql_name "$MYSQL_USER")")\`@\`%\` SQL SECURITY ',
-                      security_type, ' VIEW \`', REPLACE(table_schema, '\`', '\`\`'), '\`.\`',
-                      REPLACE(table_name, '\`', '\`\`'), '\` AS ', view_definition,
-                      IF(check_option = 'NONE', '', CONCAT(' WITH ', check_option, ' CHECK OPTION')), ';')
-          FROM information_schema.views
-         WHERE table_schema = '$(sql_string "$db")' AND table_name = '$(sql_string "$view")'" |
+                      v.security_type, ' VIEW \`', REPLACE(v.table_schema, '\`', '\`\`'), '\`.\`',
+                      REPLACE(v.table_name, '\`', '\`\`'), '\` ',
+                      IFNULL((SELECT CONCAT('(', GROUP_CONCAT(CONCAT('\`', REPLACE(c.column_name, '\`', '\`\`'), '\`')
+                                                              ORDER BY c.ordinal_position SEPARATOR ', '), ') ')
+                                FROM information_schema.columns c
+                               WHERE c.table_schema = v.table_schema AND c.table_name = v.table_name), ''),
+                      'AS ', v.view_definition,
+                      IF(v.check_option = 'NONE', '', CONCAT(' WITH ', v.check_option, ' CHECK OPTION')), ';')
+          FROM information_schema.views v
+         WHERE v.table_schema = '$(sql_string "$db")' AND v.table_name = '$(sql_string "$view")'" |
         as_root mysql "$db"
 done <<< "$views"
 
 if [ -n "$definers" ]; then
     # Each DEFINER clause that is one of $definers, compared as a string (no pattern), becomes the
-    # account's; the others are written back as they were.
+    # account's; the others are written back as they were. No LOCK TABLES: nothing else writes
+    # during a restore, and locking checks each view, which a view handed over above that reads
+    # another schema the account has no rights in could fail on some servers.
     as_root mysqldump --no-data --no-create-info --routines --triggers --add-drop-trigger \
-            --skip-comments "$db" |
+            --skip-comments --skip-lock-tables "$db" |
         awk -v new="DEFINER=\`$MYSQL_USER\`@\`%\`" '
             NR == FNR { old[$0] = 1; next }
             {
