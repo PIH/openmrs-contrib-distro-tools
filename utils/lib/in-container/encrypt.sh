@@ -31,6 +31,9 @@ case "$var" in
 esac
 eval "pass=\${$var:-}"
 [ -n "$pass" ] || { echo "error: $var must be set" >&2; exit 2; }
+# gpg reads only the first line from fd 3, so a longer passphrase would silently be a shorter one.
+nl=$(printf '\n_'); nl=${nl%_}
+case "$pass" in *"$nl"*) echo "error: $var must be one line" >&2; exit 2 ;; esac
 [ -z "$out" ] || [ ! -e "$out" ] || { echo "error: $out already exists" >&2; exit 2; }
 
 # gpg wants a home directory for its keyring and agent files; a throwaway one keeps it out of the

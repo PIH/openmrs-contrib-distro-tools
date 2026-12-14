@@ -11,8 +11,9 @@
 #                     initialize prints)
 #
 # A wrong passphrase and a damaged or cut-short file (which gpg's integrity check catches) fail the
-# same way, with one line and exit 1: gpg's own messages are left out, since they can't tell the two
-# apart for the reader. Output may have been written before a failure is found, so a caller removes
+# same way, with one line and exit 1 (gpg's own messages are left out, since they can't tell the two
+# apart for the reader). Any other gpg failure (a full disk, a closed pipe) says
+# `error: couldn't decrypt <name>: <gpg's last error line>` and exits 1. Output may have been written before a failure is found, so a caller removes
 # what it wrote when this fails.
 set -eu
 
@@ -31,6 +32,9 @@ case "$var" in
 esac
 eval "pass=\${$var:-}"
 [ -n "$pass" ] || { echo "error: $var must be set" >&2; exit 2; }
+# gpg reads only the first line from fd 3, so a longer passphrase would silently be a shorter one.
+nl=$(printf '\n_'); nl=${nl%_}
+case "$pass" in *"$nl"*) echo "error: $var must be one line" >&2; exit 2 ;; esac
 [ -z "$file" ] || [ -r "$file" ] || { echo "error: no such file: $file" >&2; exit 2; }
 [ -n "$name" ] || { if [ -n "$file" ]; then name=${file##*/}; else name="the input"; fi; }
 
@@ -44,11 +48,21 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-# The passphrase on fd 3, as in encrypt.sh. With no file, gpg reads stdin.
+# The passphrase on fd 3, as in encrypt.sh. With no file, gpg reads stdin. gpg's stderr (no secret in
+# it) is kept in the throwaway home, to tell a failure of the input from any other.
 if [ -n "$file" ]; then set -- "$file"; else set --; fi
-gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 --no-symkey-cache --decrypt "$@" 2>/dev/null 3<<EOT || {
+errs=$GNUPGHOME/gpg-stderr
+if ! gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 --no-symkey-cache --decrypt "$@" 2>"$errs" 3<<EOT
 $pass
 EOT
-    echo "${MESSAGE_PREFIX:-}error: couldn't decrypt $name (is $var right?)" >&2
+then
+    # What a wrong passphrase, or a damaged or cut-short file, makes gpg say.
+    if grep -Eq 'decryption failed|manipulated|block_filter|no valid OpenPGP|invalid packet|unknown version' "$errs"; then
+        echo "${MESSAGE_PREFIX:-}error: couldn't decrypt $name (is $var right?)" >&2
+    else
+        # Something else (a full disk, a closed pipe): gpg's last error line says what.
+        reason=$(grep '^gpg: ' "$errs" | grep -v 'WARNING' | tail -n 1)
+        echo "${MESSAGE_PREFIX:-}error: couldn't decrypt $name: ${reason#gpg: }" >&2
+    fi
     exit 1
-}
+fi

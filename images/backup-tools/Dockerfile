@@ -72,7 +72,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends bzip2 && rm -rf
 # generic Linux tarball (glibc 2.28 or newer, bundles its own Python). The SHA-256 was computed from the download
 # and cross-checked against the MD5 on Oracle's download page and the tarball's .asc signature, which verifies
 # with the MySQL signing key named above (BCA43417C3B485DD128EC6D4B7B3B788A8D3785C; gpg reports that key as
-# expired as of 2026-12-14, while the signature itself is good). To update: take a newer
+# expired (December 2026), while the signature itself is good). To update: take a newer
 # version, check its signature and MD5 the same way, and compute the SHA-256.
 ARG MYSQL_SHELL_VERSION=8.4.10
 ARG MYSQL_SHELL_SHA256=b73c90f5e5c5e40b6bfc203eb829a7b5f8c9dc3c3185d4caf74fa9bf41d7a169

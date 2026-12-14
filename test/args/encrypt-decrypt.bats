@@ -106,6 +106,7 @@ incontainer_stub() { # <script> <args...>
 @test "encrypt.sh requires --passphrase-var and refuses unknown arguments" {
     run --separate-stderr incontainer encrypt.sh < plain.txt
     assert_failure 2
+    assert_equal "$stderr" "error: --passphrase-var is required"
     run --separate-stderr incontainer encrypt.sh --passphrase-var=ARCHIVE_PASSWORD --bogus < plain.txt
     assert_failure 2
     assert_equal "$stderr" "error: unknown argument: --bogus"
@@ -176,12 +177,14 @@ none'
     "$UTILS/encrypt.sh" plain.txt --to=plain.gpg
     run --separate-stderr "$UTILS/decrypt.sh" plain.gpg --to=out
     assert_failure 1
+    assert_equal "$stderr" "error: $BATS_TEST_TMPDIR/out already exists"
     assert_equal "$(cat out)" keep
 }
 
 @test "utils/encrypt.sh without ARCHIVE_PASSWORD and without a terminal refuses" {
     unset ARCHIVE_PASSWORD
-    run --separate-stderr "$UTILS/encrypt.sh" plain.txt --to=plain.gpg < /dev/null
+    # setsid: no controlling terminal, so /dev/tty can't be opened even when bats runs in one.
+    run --separate-stderr setsid -w "$UTILS/encrypt.sh" plain.txt --to=plain.gpg < /dev/null
     assert_failure 1
     assert [ ! -e plain.gpg ]
     assert_equal "$stderr" "error: ARCHIVE_PASSWORD must be set (there is no terminal to ask on)"
@@ -197,4 +200,31 @@ none'
     run --separate-stderr "$UTILS/encrypt.sh" nope --to=x
     assert_failure
     assert_equal "$stderr" "error: no such file or directory: nope"
+}
+
+@test "utils/decrypt.sh without ARCHIVE_PASSWORD and without a terminal refuses" {
+    "$UTILS/encrypt.sh" plain.txt --to=plain.gpg
+    unset ARCHIVE_PASSWORD
+    run --separate-stderr setsid -w "$UTILS/decrypt.sh" plain.gpg --to=back.txt < /dev/null
+    assert_failure 1
+    assert_equal "$stderr" "error: ARCHIVE_PASSWORD must be set (there is no terminal to ask on)"
+}
+
+@test "encrypt.sh and decrypt.sh refuse a passphrase of more than one line" {
+    for script in encrypt.sh decrypt.sh; do
+        ARCHIVE_PASSWORD=$'first\nsecond' run --separate-stderr incontainer "$script" --passphrase-var=ARCHIVE_PASSWORD < plain.txt
+        assert_failure 2
+        assert_equal "$stderr" "error: ARCHIVE_PASSWORD must be one line"
+    done
+}
+
+@test "decrypt.sh says what gpg reported when the failure isn't the input's, not 'is the passphrase right'" {
+    head -c 200000 /dev/urandom > big.bin
+    incontainer encrypt.sh --passphrase-var=ARCHIVE_PASSWORD --output=plain.gpg < big.bin
+    # stdout is a full device: the passphrase and file are fine.
+    run --separate-stderr docker run -i --rm --entrypoint sh -u "$(id -u):$(id -g)" -e ARCHIVE_PASSWORD \
+        -v "$UTILS/lib/in-container:/ic:ro" -v "$BATS_TEST_TMPDIR:/w" -w /w "$MYSQL_CLIENT_IMAGE" \
+        -c 'sh /ic/decrypt.sh --passphrase-var=ARCHIVE_PASSWORD plain.gpg > /dev/full'
+    assert_failure 1
+    assert_equal "$stderr" "error: couldn't decrypt plain.gpg: handle plaintext failed: No space left on device"
 }
