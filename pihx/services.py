@@ -70,7 +70,8 @@ class ServiceError(Exception):
 @dataclasses.dataclass
 class Restore:
     """A restore entry: the directory entries it accepts, the overlay that restores them, and an
-    overlay run after it (e.g. an account reset). Overlay paths are relative to the service dir."""
+    overlay run after it (e.g. an account reset): a later compose file for the same `up`, so it
+    may add a step or override one. Overlay paths are relative to the service dir."""
     names: list
     overlay: str
     after: str = None

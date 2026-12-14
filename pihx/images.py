@@ -121,22 +121,34 @@ def ensure(compose):
         return
     from pihx import volumes   # (it imports compose too)
     for reference, directory in sorted(used(compose, volumes.model(compose)).items()):
-        if _docker(compose, "image", "inspect", reference).returncode == 0:
-            continue
-        pulled = _docker(compose, "pull", "-q", reference)
-        if pulled.returncode == 0:
-            continue
-        # Build only when the registry says it has no such image. Any other failure (network, rate
-        # limit) raises: a build would stand in for the published image from then on.
-        if not _NOT_PUBLISHED.search(pulled.stderr or ""):
-            raise ImageError(f"couldn't pull {reference}: {(pulled.stderr or '').strip()}")
-        supported = platforms(directory)
-        if supported and host_platform() not in supported:
-            raise ImageError(f"{reference} is built for {', '.join(supported)} only, and this host is "
-                             f"{host_platform()}: it isn't published for this host, and can't be "
-                             f"built here ({directory / 'platforms'})")
-        print(f"{reference} isn't published yet; building it from {directory}", file=sys.stderr)
-        result = _docker(compose, "build", "-q", "-t", reference, str(directory))
-        if result.returncode != 0:
-            raise ImageError(f"couldn't build {reference} from {directory}: "
-                             f"{(result.stderr or '').strip()}")
+        _ensure_image(compose, reference, directory)
+
+
+def ensure_named(compose, files):
+    """Like ensure, for each image of this repo that <files> name, whether or not the compose model
+    runs it (it needs no model: for a hook that runs before the values the model needs exist)."""
+    tools = compose.instance.tools
+    for name, directory in sorted(named(tools, files).items()):
+        _ensure_image(compose, _reference(tools, name, directory), directory)
+
+
+def _ensure_image(compose, reference, directory):
+    if _docker(compose, "image", "inspect", reference).returncode == 0:
+        return
+    pulled = _docker(compose, "pull", "-q", reference)
+    if pulled.returncode == 0:
+        return
+    # Build only when the registry says it has no such image. Any other failure (network, rate
+    # limit) raises: a build would stand in for the published image from then on.
+    if not _NOT_PUBLISHED.search(pulled.stderr or ""):
+        raise ImageError(f"couldn't pull {reference}: {(pulled.stderr or '').strip()}")
+    supported = platforms(directory)
+    if supported and host_platform() not in supported:
+        raise ImageError(f"{reference} is built for {', '.join(supported)} only, and this host is "
+                         f"{host_platform()}: it isn't published for this host, and can't be "
+                         f"built here ({directory / 'platforms'})")
+    print(f"{reference} isn't published yet; building it from {directory}", file=sys.stderr)
+    result = _docker(compose, "build", "-q", "-t", reference, str(directory))
+    if result.returncode != 0:
+        raise ImageError(f"couldn't build {reference} from {directory}: "
+                         f"{(result.stderr or '').strip()}")

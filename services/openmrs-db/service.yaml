@@ -22,3 +22,7 @@ restore:
   # A MySQL Shell dump (util.dumpSchemas' directory, or a .tar of one), for a MySQL 5.7+ instance.
   - names: [openmrs-db.mysqlsh/, openmrs-db.mysqlsh.tar]
     overlay: restore/mysqlsh.yaml
+  # The nightly backup's gpg-encrypted .tar: the same, its extract step run in the backup-tools image.
+  - names: [openmrs-db.mysqlsh.tar.gpg]
+    overlay: restore/mysqlsh.yaml
+    after: restore/mysqlsh-gpg.yaml

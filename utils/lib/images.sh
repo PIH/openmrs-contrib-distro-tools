@@ -16,3 +16,11 @@ PERCONA_IMAGE_84=percona/percona-xtrabackup:8.4
 # without --column-statistics=0 (see utils/lib/mysql/backup-dump.sh), so for a MariaDB server
 # give --client-image a MariaDB (or 5.6) client.
 MYSQL_CLIENT_IMAGE=mysql:8.4
+# The backup-tools image (images/backup-tools: gpg, MySQL Shell, 7z, ...) at this checkout's content
+# tag, as pihx names it (BACKUP_TOOLS_IMAGE overrides it, e.g. for a test that needs only gpg). A
+# function, so only the utilities that use it pay for hashing the directory.
+backup_tools_image() {
+    local root
+    root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+    echo "${BACKUP_TOOLS_IMAGE:-partnersinhealth/backup-tools:$("$root/utils/hash-directory.sh" "$root/images/backup-tools")}"
+}

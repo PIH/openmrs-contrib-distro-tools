@@ -31,6 +31,7 @@ prefix_error() {
 run_name() { echo "${BACKUP_PREFIX}_$(date -u +%Y%m%dT%H%M%SZ)"; }
 
 # The names of the complete runs in the volume (<prefix>_<timestamp>, no .partial or .failed), oldest first.
+# (utils/lib/mysql/backup-mysqlsh.sh repeats this name test: keep it in step.)
 complete_runs() {
     local d name
     for d in "$BACKUPS_DIR/$BACKUP_PREFIX"_*/; do

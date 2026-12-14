@@ -6,7 +6,8 @@
 #   that version, which restore/percona.yaml runs (utils/lib/mysql/percona-restore-check.sh).
 # - from a MySQL Shell dump (openmrs-db.mysqlsh*): refuses an instance MySQL Shell can't load into
 #   (before 5.7, MariaDB), an entry that isn't one dump, and a dump from a newer MySQL
-#   (mysqlsh-restore-check.sh); then prints the load's settings for restore/mysqlsh.yaml,
+#   (mysqlsh-restore-check.sh), and a .tar.gpg without ARCHIVE_PASSWORD (it is decrypted for the
+#   check as well as the restore); then prints the load's settings for restore/mysqlsh.yaml,
 #   OPENMRS_DB_LOAD_BUFFER_POOL_SIZE, _THREADS and _DDL_BUFFER_SIZE, from the instance's memory
 #   limit and the host's CPUs (mysqlsh-settings.sh).
 set -eu
@@ -24,6 +25,14 @@ case "$OPENMRS_DB_RESTORE_NAME" in
             --print-as=OPENMRS_DB_PERCONA_IMAGE
         ;;
     openmrs-db.mysqlsh*)
+        case "$OPENMRS_DB_RESTORE_NAME" in
+            *.tar.gpg)
+                if [ -z "${ARCHIVE_PASSWORD:-}" ]; then
+                    echo "error: ARCHIVE_PASSWORD must be set to restore $OPENMRS_DB_RESTORE_NAME" >&2
+                    exit 1
+                fi
+                ;;
+        esac
         image=$(instance_image)
         sh "$PIHX_TOOLS/utils/lib/mysql/mysqlsh-restore-check.sh" --image="$image" \
             --restore-path="$OPENMRS_DB_RESTORE_PATH" --restore-archive="${OPENMRS_DB_RESTORE_ARCHIVE:-}"

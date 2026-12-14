@@ -1,11 +1,18 @@
 #!/usr/bin/env bats
-# initialize --from a directory with an openmrs-db.mysqlsh entry (a MySQL Shell dump directory, or a
-# .tar of one): what restore/prepare refuses before any volume exists (an instance MySQL Shell can't
-# load into, an entry that isn't one dump), and what a load into 8.4 restores and leaves behind.
+# initialize --from a directory with an openmrs-db.mysqlsh entry (a MySQL Shell dump directory, a .tar
+# of one, or the nightly backup's encrypted .tar.gpg): what restore/prepare refuses before any volume
+# exists (an instance MySQL Shell can't load into, an entry that isn't one dump, a wrong or missing
+# ARCHIVE_PASSWORD), and what a load into 8.4 restores and leaves behind.
 
 load ../helpers
 
+IMAGE="partnersinhealth/backup-tools:$("$REPO_ROOT/utils/hash-directory.sh" "$REPO_ROOT/images/backup-tools")"
+
+# The backup-tools image at this checkout's tag, published or built here (as pihx would): utils/encrypt.sh
+# and the encrypted entries' restore run in it.
 setup_file() {
+    docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull -q "$IMAGE" >/dev/null 2>&1 \
+        || docker build -q -t "$IMAGE" "$REPO_ROOT/images/backup-tools" >/dev/null
     export SRC_DB="$(file_res src)"
     start_source_db "$SRC_DB"
 }
@@ -20,14 +27,15 @@ teardown() {
 # Dumps <schemas> (default openmrs) of the server in <source container> with MySQL Shell's
 # util.dumpSchemas into <out dir>, under the current directory: MYSQL_CLIENT_IMAGE's mysqlsh, on the
 # source's network, as the caller, the root password on stdin. Its output is shown only if it fails.
+# DUMP_CHECKSUM=1 adds checksum: true, as the nightly backup does.
 mysqlsh_dump() { # <source container> <out dir> [schemas...]
-    local src=$1 out=$2 schemas log; shift 2
+    local src=$1 out=$2 schemas log options="threads: 2${DUMP_CHECKSUM:+, checksum: true}"; shift 2
     [ $# -gt 0 ] || set -- openmrs
     schemas=$(printf "'%s'," "$@")
     if ! log=$(printf '%s\n' openmrs | docker run --rm -i --network "container:$src" --user "$(id -u):$(id -g)" \
             -e MYSQLSH_USER_CONFIG_HOME=/tmp -v "$PWD:/out" --entrypoint mysqlsh "$MYSQL_CLIENT_IMAGE" \
             --js --passwords-from-stdin --uri root@127.0.0.1:3306 \
-            -e "util.dumpSchemas([${schemas%,}], '/out/$out', {threads: 2})" 2>&1); then
+            -e "util.dumpSchemas([${schemas%,}], '/out/$out', {$options})" 2>&1); then
         printf 'mysqlsh_dump of %s failed:\n%s\n' "$src" "$log" >&2
         return 1
     fi
@@ -56,10 +64,11 @@ start_restored() {
 }
 
 # Initializes a new instance <create command> (create_instance, create_instance_84) from <path> as
-# its openmrs-db.mysqlsh entry (a directory) or openmrs-db.mysqlsh.tar.
+# its openmrs-db.mysqlsh entry (a directory), openmrs-db.mysqlsh.tar or openmrs-db.mysqlsh.tar.gpg
+# (ARCHIVE_PASSWORD, if the caller sets it, is the restore's).
 restore_mysqlsh() { # <path> <create command>
     local entry=openmrs-db.mysqlsh
-    case $1 in *.tar) entry=$entry.tar ;; esac
+    case $1 in *.tar.gpg) entry=$entry.tar.gpg ;; *.tar) entry=$entry.tar ;; esac
     NAME="$(instance)"
     "$2" "$NAME" --services=openmrs-db
     run_initialize "$NAME" --from "$(from_folder "$entry" "$1")"
@@ -122,10 +131,12 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     view_collation=$(mysql_exec "$src" openmrs "SELECT collation_connection FROM information_schema.views WHERE table_schema = 'openmrs' AND table_name = 'visit_ids'")
     [ -n "$view_collation" ]
     fingerprint_source "$src" before.txt
-    mysqlsh_dump "$src" dump
+    # With checksums, as the nightly backup makes: the zero date loads unchanged, so they match.
+    DUMP_CHECKSUM=1 mysqlsh_dump "$src" dump
 
     restore_mysqlsh dump create_instance_84
     assert_success
+    assert_output --partial "load-mysqlsh-dump: The loaded rows match the dump's checksums"
     assert_output --partial "load-mysqlsh-dump: Handing 3 routines, triggers and views of openmrs to openmrs (root@localhost's routines and triggers, and those and views whose definer is one of 1 account(s) this server doesn't have)"
     fingerprint_instance after.txt
     run fingerprint_section before.txt rows
@@ -194,6 +205,7 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     assert_success
     assert_output --partial 'load-mysqlsh-dump: Loading the MySQL Shell dump with'
     assert_output --partial 'load-mysqlsh-dump: Loaded in'
+    assert_output --partial "load-mysqlsh-dump: The dump has no checksums, so the loaded rows weren't checked against it"
     refute_output --partial 'Loading DDL and Data'
     local log="$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log"
     run stat -c %a "$log"
@@ -309,6 +321,32 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     assert_no_leftovers "$NAME"
 }
 
+# A dump made with checksums (as the nightly backup is) is checked after the load. A row changed in a
+# data file loads without an error, and zstd -t passes the file: only the checksum catches it.
+@test "a row changed in a dump with checksums fails initialize, which removes what it made" {
+    local src chunk
+    src="$(res src84)"
+    start_source_db "$src" mysql:8.4
+    mysql_exec "$src" openmrs "
+        CREATE TABLE openmrs.visit (id INT PRIMARY KEY, note VARCHAR(10));
+        INSERT INTO openmrs.visit VALUES (1, 'a'), (2, 'b'), (3, 'c');"
+    DUMP_CHECKSUM=1 mysqlsh_dump "$src" dump
+    cp -r dump changed
+    chunk=$(ls -S changed/openmrs@visit@*.zst | head -1)
+    docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/changed:/dump" --entrypoint sh "$MYSQL_CLIENT_IMAGE" \
+        -c 'zstd -dcq "$1" | sed "s/\tb\$/\tx/" > /tmp/rows && zstd -qf /tmp/rows -o "$1"' \
+        _ "/dump/$(basename "$chunk")"
+
+    restore_mysqlsh changed create_instance_84
+    assert_failure
+    assert_output --partial "load-mysqlsh-dump: error: the loaded rows don't match the dump's checksums"
+    grep -q 'Checksum verification failed' "$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log"
+    # The source is named under the same prefix as the instance: gone first, so it isn't counted.
+    docker rm -f "$src" >/dev/null
+    docker volume rm "$src-data" >/dev/null
+    assert_no_leftovers "$NAME"
+}
+
 # The [rows] of fingerprint file <file> for database <db>.
 database_rows() { # <file> <db>
     fingerprint_section "$1" rows | grep "^$2\."
@@ -359,4 +397,114 @@ database_rows() { # <file> <db>
         sleep 600 >/dev/null
     run timeout 10 "$BIN/openmrs-docker" "$NAME" openmrs-db restore-progress 2
     assert_line --regexp 'MySQL Shell load: db-data [0-9]+M of about 1\.5G of data$'
+}
+
+# --- an encrypted dump (openmrs-db.mysqlsh.tar.gpg, what the nightly backup writes) ----------------
+
+# Encrypts <path> (a file, or a directory, tarred) to <out file> with utils/encrypt.sh; its output is shown
+# only if that fails.
+encrypt_to() { # <out file> <password> <path>
+    local log
+    if ! log=$(ARCHIVE_PASSWORD=$2 "$UTILS/encrypt.sh" "$3" --to="$1" 2>&1) || [ ! -s "$1" ]; then
+        printf 'encrypting %s failed:\n%s\n' "$3" "$log" >&2
+        return 1
+    fi
+}
+
+# Dumps <schemas> (default openmrs) of <source container> as mysqlsh_dump does, into a directory named
+# openmrs-db.mysqlsh, and writes it to <out file> as the nightly backup does: a tar of that one
+# directory, encrypted with gpg (utils/encrypt.sh, which uses the same encrypt.sh as the backup).
+encrypted_mysqlsh_dump() { # <source container> <out file> <password> [schemas...]
+    local src=$1 out=$2 password=$3; shift 3
+    mysqlsh_dump "$src" openmrs-db.mysqlsh "$@"
+    encrypt_to "$out" "$password" openmrs-db.mysqlsh
+}
+
+@test "an encrypted dump of an 8.4 server, extra database included, restores into 8.4, its password on no command line" {
+    local src pw=s3cret-mysqlsh-restore-pw
+    src="$(res src84)"
+    start_source_db "$src" mysql:8.4
+    mysql_exec "$src" openmrs "
+        CREATE DATABASE bahmni_reports;
+        CREATE TABLE bahmni_reports.report (id INT PRIMARY KEY, name VARCHAR(20));
+        INSERT INTO bahmni_reports.report VALUES (1, 'a'), (2, 'b'), (3, 'c');"
+    fingerprint_source "$src" before.txt
+    encrypted_mysqlsh_dump "$src" openmrs-db.mysqlsh.tar.gpg "$pw" openmrs bahmni_reports
+
+    NAME="$(instance)"
+    create_instance_84 "$NAME" --services=openmrs-db
+    record_docker_argv
+    ARCHIVE_PASSWORD=$pw assert_not_in_ps_while "$pw" "$BIN/openmrs-docker" "$NAME" initialize \
+        --from "$(from_folder openmrs-db.mysqlsh.tar.gpg openmrs-db.mysqlsh.tar.gpg)"
+    assert_not_in_docker_argv "$pw"
+    fingerprint_instance after.txt
+    run database_rows before.txt openmrs
+    assert_output "$(database_rows after.txt openmrs)"
+    assert_output --partial 'openmrs.marker 1'
+    run database_rows before.txt bahmni_reports
+    assert_output "$(database_rows after.txt bahmni_reports)"
+    assert_output --partial 'bahmni_reports.report 3'
+    run instance_volumes
+    refute_output --partial mysqlsh-staging
+}
+
+# The cross-version case: a 5.6 source's dump, encrypted, into 8.4 (the fixture of the unencrypted
+# 5.6 test above, smaller), made with checksums as the nightly backup is: they match after the load.
+@test "an encrypted dump of a 5.6 server restores into 8.4 with the same rows and objects" {
+    local src
+    src="$(res src56)"
+    start_source_db "$src"
+    docker exec "$src" mysql -h127.0.0.1 -uroot -popenmrs openmrs -e "
+        DROP DATABASE malawi;
+        CREATE TABLE openmrs.visit (id INT PRIMARY KEY, note VARCHAR(10)) ENGINE=InnoDB;
+        INSERT INTO openmrs.visit VALUES (1, 'a'), (2, NULL);
+        CREATE DEFINER='legacy'@'%' FUNCTION openmrs.answer() RETURNS INT DETERMINISTIC RETURN 42;
+        CREATE DEFINER='legacy'@'%' SQL SECURITY DEFINER VIEW openmrs.visit_ids AS SELECT id FROM openmrs.visit;" 2>/dev/null
+    fingerprint_source "$src" before.txt
+    DUMP_CHECKSUM=1 encrypted_mysqlsh_dump "$src" openmrs-db.mysqlsh.tar.gpg s3cret-56-pw
+
+    ARCHIVE_PASSWORD=s3cret-56-pw restore_mysqlsh openmrs-db.mysqlsh.tar.gpg create_instance_84
+    assert_success
+    assert_output --partial "load-mysqlsh-dump: The loaded rows match the dump's checksums"
+    fingerprint_instance after.txt
+    run fingerprint_section before.txt rows
+    assert_output "$(fingerprint_section after.txt rows)"
+    assert_output --partial 'openmrs.visit 2'
+    run fingerprint_section before.txt objects
+    assert_output "$(fingerprint_section after.txt objects)"
+    assert_output --partial 'openmrs function answer'
+    assert_output --partial 'openmrs view visit_ids'
+}
+
+@test "a wrong ARCHIVE_PASSWORD is refused before any volume is created, naming ARCHIVE_PASSWORD" {
+    encrypted_mysqlsh_dump "$SRC_DB" openmrs-db.mysqlsh.tar.gpg right-pw
+    ARCHIVE_PASSWORD=wrong-pw restore_mysqlsh openmrs-db.mysqlsh.tar.gpg create_instance_84
+    assert_failure
+    assert_output --partial "error: couldn't decrypt openmrs-db.mysqlsh.tar.gpg (is ARCHIVE_PASSWORD right?)"
+    refute_output --partial wrong-pw
+    run instance_volumes
+    assert_output ''
+    assert_no_leftovers "$NAME"
+}
+
+@test "an encrypted dump without ARCHIVE_PASSWORD is refused before any container or volume" {
+    encrypted_mysqlsh_dump "$SRC_DB" openmrs-db.mysqlsh.tar.gpg some-pw
+    unset ARCHIVE_PASSWORD
+    restore_mysqlsh openmrs-db.mysqlsh.tar.gpg create_instance_84
+    assert_failure
+    assert_output --partial 'error: ARCHIVE_PASSWORD must be set to restore openmrs-db.mysqlsh.tar.gpg'
+    run instance_volumes
+    assert_output ''
+    assert_no_leftovers "$NAME"
+}
+
+@test "an encrypted tar that holds no MySQL Shell dump is refused before creating anything" {
+    mkdir notadump && echo x > notadump/f
+    encrypt_to notadump.tar.gpg some-pw notadump
+    ARCHIVE_PASSWORD=some-pw restore_mysqlsh notadump.tar.gpg create_instance_84
+    assert_failure
+    assert_output --partial "isn't a MySQL Shell dump"
+    run instance_volumes
+    assert_output ''
+    assert_no_leftovers "$NAME"
 }

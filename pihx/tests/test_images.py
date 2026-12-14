@@ -113,6 +113,29 @@ class EnsureTest(TempDirTest):
         self.assertIn("couldn't pull partnersinhealth/backup-tools:abc123", str(raised.exception))
         self.assertFalse([c for c in self.calls if c[0] == "build"])
 
+    def ensure_named(self, overlay_text):
+        overlay = write(self.root / "overlay.yaml", overlay_text)
+        inst = instance.open(self.home, "kz", tools=self.tools)
+
+        def fake_docker(argv, **kwargs):
+            self.calls.append(argv[1:])
+            return self.results.get(argv[1], done())
+
+        with mock.patch.object(compose, "docker", fake_docker):
+            images.ensure_named(compose.Compose(inst), [overlay])
+
+    def test_an_image_an_overlay_names_is_made_ready_without_the_compose_model(self):
+        self.results["image"] = done(returncode=1)
+        self.results["pull"] = not_published()
+        self.ensure_named("services:\n  x:\n    image: ${PIHX_IMAGE_BACKUP_TOOLS:?}\n")
+        self.assertIn(["build", "-q", "-t", "partnersinhealth/backup-tools:abc123",
+                       str(self.tools / "images" / "backup-tools")], self.calls)
+        self.assertFalse([c for c in self.calls if c[0] == "compose"])
+
+    def test_an_overlay_naming_no_image_of_this_repo_is_left_alone(self):
+        self.ensure_named("services:\n  x:\n    image: alpine\n")
+        self.assertEqual(self.calls, [])
+
 
 class PlatformsTest(TempDirTest):
     def test_the_platforms_file_is_comma_separated_as_ci_reads_it(self):

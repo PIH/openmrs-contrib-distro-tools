@@ -81,7 +81,7 @@ and `test/static/services.bats` check every service in the tree against the conv
 | `capture-env` | Name prefixes (e.g. `[OMRS_EXTRA_]`). At `create` and `add-service`, a variable in your environment with such a prefix goes into the service's `.env` even though no default or compose file names it |
 | `job` | `true` for a job: `start` doesn't bring it up and `run-service` runs it holding the instance lock |
 | `backup` | What happens to its data ([Backup](#backup)): `scripts/backup.sh`, its backup script (always that name), which the `backups` service runs; `none`, nothing to back up; or absent, not backed up (yet), which each backup run names |
-| `restore` | What `initialize` accepts, as a list of entries: `names` (the entries of the `--from` directory), `overlay` (a compose file under `restore/`) and optionally `after` (another, run after it, e.g. an account reset) |
+| `restore` | What `initialize` accepts, as a list of entries: `names` (the entries of the `--from` directory), `overlay` (a compose file under `restore/`) and optionally `after` (another, a later compose file for the same `up`, so it may add a step or override one, e.g. an account reset run after the restore) |
 
 ```yaml
 description: The OpenMRS database (MySQL or MariaDB), and the setup that makes sure its accounts exist
@@ -270,7 +270,9 @@ without backups unnoticed ([Backups](backups.md)):
 The script's contract:
 
 - It gets `BACKUP_RUN_DIR` (the run's directory) and `ARCHIVE_PASSWORD`, and writes only into that
-  directory, files named after the service (`<svc>.<ext>`), encrypted 7-Zip. Each should be what the
+  directory, files named after the service (`<svc>.<ext>`), encrypted: 7-Zip, or for a MySQL Shell
+  dump a tar of its directory through gpg (`openmrs-db.mysqlsh.tar.gpg`, by `utils/lib/in-container/encrypt.sh`,
+  never a gpg command of the script's own). Each should be what the
   service's `restore` accepts, so a run directory restores with `initialize --from` as it is.
 - It works with the instance running, and changes nothing it backs up.
 - Progress and errors go to stderr; it never prints a secret or row contents.
@@ -278,7 +280,11 @@ The script's contract:
 - Its `7z a` runs with `-mmt2`. 7z otherwise starts a thread per CPU of the host, not of the container,
   and on a large host needs more memory than `BACKUP_MEMORY_LIMIT` (1 GB by default) allows: the
   kernel kills it. Two threads at `-mx5` peak at about 400 MB.
-- The image holds the client tools (`mysqldump`, `pg_dump`, `sqlite3`, `mongodump`, `sqlcmd`, `7z`, `jq`, ...);
+- Its `util.dumpSchemas` runs with `threads: 2`, for the same reason: MySQL Shell otherwise sizes its
+  threads to the machine, and each holds buffers. Its peak memory at two threads on a large database
+  isn't measured yet: the first nightly runs' `backup.log` and `docker stats` will show whether
+  `BACKUP_MEMORY_LIMIT` holds.
+- The image holds the client tools (`mysqldump`, `mysqlsh`, `gpg`, `pg_dump`, `sqlite3`, `mongodump`, `sqlcmd`, `7z`, `jq`, ...);
   a restore overlay can run it too (`${PIHX_IMAGE_BACKUP_TOOLS}`). A new kind of database adds its
   client to [`images/backup-tools`](../images/backup-tools), which is a new image tag.
 
@@ -322,10 +328,11 @@ and, for what is the service's, a few inputs its compose file or wrappers give:
 | `ensure-accounts.sh`, `accounts.sh` | the accounts container: declared accounts made and kept in place | `MYSQL_ACCOUNT_PREFIX`, `DB_HOST`, `MYSQL_USER` (its own account, which can't be declared: without it only `root` is reserved), the two `_VAR` names |
 | `import/*.sh` | mounted into `/docker-entrypoint-initdb.d` around a dump: change buffer on, routines handed to `MYSQL_USER`, tables analyzed, change buffer merged ([Restore](restore.md#from-mysql-56-to-84)) | the mount targets' sort prefixes (`0-`, `zz-`, `zz-zz-`, `zz-zz-zz-`) |
 | `backup-dump.sh` | the nightly dump into `<name>.sql.7z` | its `scripts/backup.sh`, which sets `DB_HOST`, `BACKUP_NAME` and the rest and runs it from `/opt/backup-mysql` (its `with-backups.yaml` mounts the toolkit there) |
+| `backup-mysqlsh.sh`, `backup-databases.sh` | the nightly backup as a MySQL Shell dump, `<name>.mysqlsh.tar.gpg` (`backup-databases.sh` is the extra-database check it shares with `backup-dump.sh`) | the same `scripts/backup.sh`, which picks one of the two by its format setting |
 | `percona-restore-check.sh` | refuses a Percona backup of another MySQL version, prints the XtraBackup image | its `restore/prepare` |
 | `mysqlsh-restore-check.sh` | refuses an instance MySQL Shell can't load into (before 5.7, MariaDB), an entry that isn't one MySQL Shell dump, and a dump from a newer MySQL ([Restore](restore.md#mysql-shell-dumps)) | its `restore/prepare` |
 | `mysqlsh-settings.sh` | the load's buffer pool, threads and `innodb_ddl_buffer_size` from a memory limit and CPU count, as `<prefix>KEY=value` lines | its `restore/prepare`, which passes the limit (or the host's memory), `nproc` and its prefix |
-| `mysqlsh-load.sh` | checks a MySQL Shell dump's data files (`zstd -t`, `gzip -t`) and loads it with `util.loadDump` from `MYSQL_CLIENT_IMAGE`, then hands the routines, triggers and views defined by an account the server doesn't have, and on 8.x the routines and triggers root@localhost defined, to `MYSQL_USER` (`import/hand-routines-to-account.sh` with `HAND_OVER_ORPHANED_DEFINERS=1`, over TCP with `MYSQL_HOST` set) | its restore overlay, which sets `MYSQL_HOST`, the dump directory, threads and progress file |
+| `mysqlsh-load.sh` | checks a MySQL Shell dump's data files (`zstd -t`, `gzip -t`) and loads it with `util.loadDump` from `MYSQL_CLIENT_IMAGE`, checking the loaded rows against the dump's checksums when it has them, then hands the routines, triggers and views defined by an account the server doesn't have, and on 8.x the routines and triggers root@localhost defined, to `MYSQL_USER` (`import/hand-routines-to-account.sh` with `HAND_OVER_ORPHANED_DEFINERS=1`, over TCP with `MYSQL_HOST` set) | its restore overlay, which sets `MYSQL_HOST`, the dump directory, threads and progress file |
 | `summary.sh`, `sql.sh`, `reset-accounts.sh`, `restore-progress.sh` | the bodies of `summary` and the commands | its `summary.sh` and `commands/<name>`, which `exec` them with `--service=`, `--volume=`, `--database=` and the like |
 
 The files `pihx` finds by name (`summary.sh`, `restore/prepare`, `commands/<name>`, `scripts/backup.sh`

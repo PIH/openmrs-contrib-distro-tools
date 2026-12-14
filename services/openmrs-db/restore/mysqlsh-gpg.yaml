@@ -1,0 +1,49 @@
+# initialize, openmrs-db.mysqlsh.tar.gpg (what the nightly backup writes), added to mysqlsh.yaml: the
+# extract step decrypts straight into tar, so the decrypted tar is never on disk. It runs in the
+# backup-tools image (it has gpg and GNU tar; the P7ZIP image has no gpg), and only this entry does:
+# that image is large and linux/amd64 only, so a directory or .tar entry stays on P7ZIP_IMAGE. This
+# overlay replaces the extract step's image and command and adds what they need; the rest is
+# mysqlsh.yaml's.
+
+services:
+  extract-mysqlsh-dump:
+    container_name: ${SERVICE_NAME}-extract-mysqlsh-dump
+    image: ${PIHX_IMAGE_BACKUP_TOOLS:?PIHX_IMAGE_BACKUP_TOOLS must be set (pihx sets it)}
+    pull_policy: missing
+    environment:
+      # By name: the passphrase is never on a command line or in a file.
+      - ARCHIVE_PASSWORD
+    volumes:
+      - ${PIHX_TOOLS}/utils/lib/in-container/decrypt.sh:/decrypt.sh:ro
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        # A pipe has no status of its own in sh, so decrypt.sh leaves its own in a file. If it failed (a
+        # wrong passphrase, a damaged or cut-short file) it has printed why (with MESSAGE_PREFIX), and
+        # tar's complaint about what was left of the stream isn't wanted.
+        mkdir -p /staging/raw
+        rc=0
+        { sh /decrypt.sh --passphrase-var=ARCHIVE_PASSWORD --name=openmrs-db.mysqlsh.tar.gpg \
+            "/source/$$SOURCE_NAME" || echo $$? > /tmp/decrypt-status; } |
+            tar -x -f - -C /staging/raw || rc=$$?
+        if [ -s /tmp/decrypt-status ]; then
+            exit 1
+        fi
+        if [ "$$rc" -ne 0 ]; then
+            echo "pihx-restore: error: couldn't extract openmrs-db.mysqlsh.tar.gpg once decrypted (tar's messages are in this container's log)" >&2
+            exit 1
+        fi
+        # What extract.sh --print-root says: the one top-level directory, if that is all there is.
+        top=$$(find /staging/raw -mindepth 1 -maxdepth 1)
+        if [ -n "$$top" ] && [ "$$(echo "$$top" | wc -l)" -eq 1 ] && [ -d "$$top" ]; then
+            ROOT=$$top
+        else
+            ROOT=/staging/raw
+        fi
+        if [ ! -f "$$ROOT/@.json" ]; then
+            echo "pihx-restore: error: openmrs-db.mysqlsh.tar.gpg isn't a MySQL Shell dump (no @.json)" >&2
+            exit 1
+        fi
+        mv "$$ROOT" /staging/dump

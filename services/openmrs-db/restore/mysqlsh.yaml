@@ -1,5 +1,7 @@
-# initialize, openmrs-db.mysqlsh/ or openmrs-db.mysqlsh.tar: a MySQL Shell dump (util.dumpSchemas'
-# directory, or a .tar of one), which restore/prepare has checked. Extracts it into mysqlsh-staging,
+# initialize, openmrs-db.mysqlsh/, openmrs-db.mysqlsh.tar or openmrs-db.mysqlsh.tar.gpg: a MySQL Shell
+# dump (util.dumpSchemas' directory, or a .tar of one, encrypted or not), which restore/prepare has
+# checked. Extracts it into mysqlsh-staging (a .tar.gpg with mysqlsh-gpg.yaml, which replaces the extract
+# step: only it needs the backup-tools image, which is large and amd64-only),
 # starts the instance's server empty, with settings for the load only, and loads the dump into it
 # with util.loadDump from MYSQL_CLIENT_IMAGE's mysqlsh (utils/lib/mysql/mysqlsh-load.sh). The
 # server's first start makes the instance's accounts, as for a mysqldump import, so nothing is reset

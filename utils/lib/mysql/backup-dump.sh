@@ -23,20 +23,9 @@ source /opt/backup-lib/mysqldump-options.sh
 # TCP: the client's default for a host name.
 # --column-statistics=0: Oracle's 8.x mysqldump otherwise reads information_schema.COLUMN_STATISTICS,
 # which MariaDB lacks (the dump fails) and MySQL 5.6/5.7 lack (a warning).
-# The databases: MYSQL_DATABASE alone, or with the extra ones.
+# The databases: MYSQL_DATABASE alone, or with the extra ones (backup-databases.sh checks them).
 DATABASES=("$MYSQL_DATABASE")
-EXTRA=()
-for db in ${BACKUP_EXTRA_DATABASES:-}; do
-    case "$db" in
-        "$MYSQL_DATABASE"|mysql|information_schema|performance_schema|sys) ok=no ;;
-        *) if [[ "$db" =~ ^[A-Za-z0-9_-]+$ ]]; then ok=yes; else ok=no; fi ;;
-    esac
-    if [ "$ok" = no ]; then
-        echo "error: ${BACKUP_EXTRA_DATABASES_VAR:-BACKUP_EXTRA_DATABASES}: '$db' isn't a database to add to the dump" >&2
-        exit 1
-    fi
-    EXTRA+=("$db")
-done
+source "${BASH_SOURCE[0]%/*}/backup-databases.sh"
 if [ ${#EXTRA[@]} -gt 0 ]; then
     DATABASES=(--databases "$MYSQL_DATABASE" "${EXTRA[@]}")
 fi
