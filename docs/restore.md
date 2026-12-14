@@ -213,9 +213,9 @@ The threads are at most the host's CPU count (and at least 1). The limit takes D
 Before it loads, the loader reads every compressed data file through (`zstd -t` for zstd, the
 default, and `gzip -t` for gzip): `util.loadDump` loads a file cut short, e.g. by a copy that
 stopped part way, as far as it goes and reports success, with the rest of that table's rows
-missing. A damaged file fails the restore
-(`load-mysqlsh-dump: error: a data file of the dump is cut short or damaged`), and zstd or gzip
-names it in the loader's log. A dump made with `compression: 'none'` isn't checked. The load counts
+missing. A damaged file fails the restore, and the loader names each one
+(`load-mysqlsh-dump: error: openmrs@obs@@0.tsv.zst is cut short or damaged`); zstd's or gzip's own
+message is in the loader's log. A dump made with `compression: 'none'` isn't checked. The load counts
 the rows of every table at its end (`analyzeTables`), as
 [`analyze-tables.sh`](#from-mysql-56-to-84) does after a `.sql` import. `initialize` prints the
 loader's own lines and keeps MySQL Shell's output, which can quote rows, in

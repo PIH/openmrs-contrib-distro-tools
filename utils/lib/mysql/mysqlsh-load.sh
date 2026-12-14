@@ -45,13 +45,22 @@ start=$(date +%s)
 
 # util.loadDump loads a data file that is cut short (e.g. by a copy that stopped part way) as far
 # as it goes and reports success, with the table's other rows missing. So every compressed data file
-# (zstd, MySQL Shell's default, or gzip) is read through first: zstd or gzip names a damaged one,
-# without its rows. An uncompressed dump (compression: "none") can't be checked this way.
+# (zstd, MySQL Shell's default, or gzip) is read through first, one at a time. zstd shortens the
+# names it prints to their last 20 characters, so this names a damaged file itself: its name only,
+# never its rows (zstd's or gzip's own message stays in the log). An uncompressed dump
+# (compression: "none") can't be checked this way.
 echo "pihx-restore: Checking the dump's data files"
-if ! find "$dump_dir" -name '*.zst' -exec zstd -tq {} + ||
-        ! find "$dump_dir" -name '*.gz' -exec gzip -t {} +; then
-    echo "pihx-restore: error: a data file of the dump is cut short or damaged (zstd or gzip names it in" \
-        "this container's log): copy the dump again" >&2
+damaged=0
+while IFS= read -r -d '' file; do
+    case "$file" in
+        *.zst) zstd -tq "$file" && continue ;;
+        *) gzip -t "$file" && continue ;;
+    esac
+    echo "pihx-restore: error: ${file#"$dump_dir"/} is cut short or damaged"
+    damaged=1
+done < <(find "$dump_dir" -type f \( -name '*.zst' -o -name '*.gz' \) -print0)
+if [ "$damaged" -ne 0 ]; then
+    echo "pihx-restore: error: a data file of the dump is cut short or damaged: copy the dump again" >&2
     exit 1
 fi
 

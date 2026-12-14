@@ -250,8 +250,8 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
 # --- failure, extra databases, progress ------------------------------------------------------------
 
 # util.loadDump loads a data file cut short (a copy stopped part way) as far as it goes and reports
-# success, so the loader reads every data file through before the load and refuses the dump; zstd
-# names the file in the log initialize keeps. initialize then fails and removes what it made.
+# success, so the loader reads every data file through before the load and refuses the dump,
+# naming the file. initialize then fails and removes what it made.
 @test "a data file cut short is refused before the load, and initialize removes what it made" {
     local chunk
     mysqlsh_dump "$SRC_DB" dump
@@ -264,12 +264,7 @@ instance_volumes() { docker volume ls -q --filter "name=^${NAME}_"; }
     assert_failure
     assert_output --partial 'load-mysqlsh-dump: error: a data file of the dump is cut short or damaged'
     assert_output --partial 'initialize-load-mysqlsh-dump.log'
-    grep -qF "$(basename "$chunk")" "$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log" || {
-        echo "expected $(basename "$chunk") in the loader's log; its lines naming a file or an error:"
-        grep -inE 'zst|error|pihx-restore' "$PIHX_HOME/$NAME/initialize-load-mysqlsh-dump.log"
-        ls -l "$PIHX_HOME/$NAME"
-        false
-    }
+    assert_output --partial "load-mysqlsh-dump: error: $(basename "$chunk") is cut short or damaged"
     assert_no_leftovers "$NAME"
 }
 

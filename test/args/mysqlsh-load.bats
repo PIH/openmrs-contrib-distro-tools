@@ -67,3 +67,22 @@ run_load() { # <redirections>
     assert_line --partial "Loading DDL and Data from '/staging/dump' using 2 threads."
     assert_line --partial "0 warnings were reported during the load."
 }
+
+# zstd prints only the last 20 characters of a name; the loader names a damaged file in full, and
+# checks every file rather than stopping at the first. The stub zstd fails on names with "bad".
+@test "each damaged data file is named in full, and the load doesn't start" {
+    cat > "$BATS_TEST_TMPDIR/bin/zstd" <<'STUB'
+#!/bin/sh
+for f; do :; done
+case "$f" in *bad*) echo "${f#"${f%????????????????????}"} : Read error (39) : premature end" >&2; exit 1 ;; esac
+STUB
+    chmod +x "$BATS_TEST_TMPDIR/bin/zstd"
+    touch "$BATS_TEST_TMPDIR/dump/openmrs@good@@0.tsv.zst" \
+        "$BATS_TEST_TMPDIR/dump/openmrs@bad_one@@0.tsv.zst" "$BATS_TEST_TMPDIR/dump/openmrs@bad_two@1.tsv.zst"
+    run_load '2>/dev/null'
+    assert_line '[exit 1]'
+    assert_line 'pihx-restore: error: openmrs@bad_one@@0.tsv.zst is cut short or damaged'
+    assert_line 'pihx-restore: error: openmrs@bad_two@1.tsv.zst is cut short or damaged'
+    refute_output --partial 'good'
+    refute_output --partial 'Loading the MySQL Shell dump'
+}
