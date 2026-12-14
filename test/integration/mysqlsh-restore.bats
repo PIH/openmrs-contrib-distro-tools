@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
-# initialize --from a directory with an openmrs-db.mysqlsh entry (a MySQL Shell dump directory, or a
-# .tar of one): what restore/prepare refuses before any volume exists (an instance MySQL Shell can't
-# load into, an entry that isn't one dump), and what a load into 8.4 restores and leaves behind.
+# initialize --from a directory with an openmrs-db.mysqlsh entry (a MySQL Shell dump directory, a .tar
+# of one, or the nightly backup's encrypted .tar.gpg): what restore/prepare refuses before any volume
+# exists (an instance MySQL Shell can't load into, an entry that isn't one dump, a wrong or missing
+# ARCHIVE_PASSWORD), and what a load into 8.4 restores and leaves behind.
 
 load ../helpers
 
@@ -56,10 +57,11 @@ start_restored() {
 }
 
 # Initializes a new instance <create command> (create_instance, create_instance_84) from <path> as
-# its openmrs-db.mysqlsh entry (a directory) or openmrs-db.mysqlsh.tar.
+# its openmrs-db.mysqlsh entry (a directory), openmrs-db.mysqlsh.tar or openmrs-db.mysqlsh.tar.gpg
+# (ARCHIVE_PASSWORD, if the caller sets it, is the restore's).
 restore_mysqlsh() { # <path> <create command>
     local entry=openmrs-db.mysqlsh
-    case $1 in *.tar) entry=$entry.tar ;; esac
+    case $1 in *.tar.gpg) entry=$entry.tar.gpg ;; *.tar) entry=$entry.tar ;; esac
     NAME="$(instance)"
     "$2" "$NAME" --services=openmrs-db
     run_initialize "$NAME" --from "$(from_folder "$entry" "$1")"
@@ -359,4 +361,103 @@ database_rows() { # <file> <db>
         sleep 600 >/dev/null
     run timeout 10 "$BIN/openmrs-docker" "$NAME" openmrs-db restore-progress 2
     assert_line --regexp 'MySQL Shell load: db-data [0-9]+M of about 1\.5G of data$'
+}
+
+# --- an encrypted dump (openmrs-db.mysqlsh.tar.gpg, what the nightly backup writes) ----------------
+
+# Dumps <schemas> (default openmrs) of <source container> as mysqlsh_dump does, into a directory named
+# openmrs-db.mysqlsh, and writes it to <out file> as the nightly backup does: a tar of that one
+# directory, encrypted with gpg (utils/encrypt.sh, which uses the same encrypt.sh as the backup).
+encrypted_mysqlsh_dump() { # <source container> <out file> <password> [schemas...]
+    local src=$1 out=$2 password=$3; shift 3
+    mysqlsh_dump "$src" openmrs-db.mysqlsh "$@"
+    ARCHIVE_PASSWORD=$password "$UTILS/encrypt.sh" openmrs-db.mysqlsh --to="$out" >/dev/null 2>&1
+    [ -s "$out" ]
+}
+
+@test "an encrypted dump of an 8.4 server, extra database included, restores into 8.4, its password on no command line" {
+    local src pw=s3cret-mysqlsh-restore-pw
+    src="$(res src84)"
+    start_source_db "$src" mysql:8.4
+    mysql_exec "$src" openmrs "
+        CREATE DATABASE bahmni_reports;
+        CREATE TABLE bahmni_reports.report (id INT PRIMARY KEY, name VARCHAR(20));
+        INSERT INTO bahmni_reports.report VALUES (1, 'a'), (2, 'b'), (3, 'c');"
+    fingerprint_source "$src" before.txt
+    encrypted_mysqlsh_dump "$src" openmrs-db.mysqlsh.tar.gpg "$pw" openmrs bahmni_reports
+
+    NAME="$(instance)"
+    create_instance_84 "$NAME" --services=openmrs-db
+    record_docker_argv
+    ARCHIVE_PASSWORD=$pw assert_not_in_ps_while "$pw" "$BIN/openmrs-docker" "$NAME" initialize \
+        --from "$(from_folder openmrs-db.mysqlsh.tar.gpg openmrs-db.mysqlsh.tar.gpg)"
+    assert_not_in_docker_argv "$pw"
+    fingerprint_instance after.txt
+    run database_rows before.txt openmrs
+    assert_output "$(database_rows after.txt openmrs)"
+    assert_output --partial 'openmrs.marker 1'
+    run database_rows before.txt bahmni_reports
+    assert_output "$(database_rows after.txt bahmni_reports)"
+    assert_output --partial 'bahmni_reports.report 3'
+    run instance_volumes
+    refute_output --partial mysqlsh-staging
+}
+
+# The cross-version case: a 5.6 source's dump, encrypted, into 8.4 (the fixture of the unencrypted
+# 5.6 test above, smaller).
+@test "an encrypted dump of a 5.6 server restores into 8.4 with the same rows and objects" {
+    local src
+    src="$(res src56)"
+    start_source_db "$src"
+    docker exec "$src" mysql -h127.0.0.1 -uroot -popenmrs openmrs -e "
+        DROP DATABASE malawi;
+        CREATE TABLE openmrs.visit (id INT PRIMARY KEY, note VARCHAR(10)) ENGINE=InnoDB;
+        INSERT INTO openmrs.visit VALUES (1, 'a'), (2, NULL);
+        CREATE DEFINER='legacy'@'%' FUNCTION openmrs.answer() RETURNS INT DETERMINISTIC RETURN 42;
+        CREATE DEFINER='legacy'@'%' SQL SECURITY DEFINER VIEW openmrs.visit_ids AS SELECT id FROM openmrs.visit;" 2>/dev/null
+    fingerprint_source "$src" before.txt
+    encrypted_mysqlsh_dump "$src" openmrs-db.mysqlsh.tar.gpg s3cret-56-pw
+
+    ARCHIVE_PASSWORD=s3cret-56-pw restore_mysqlsh openmrs-db.mysqlsh.tar.gpg create_instance_84
+    assert_success
+    fingerprint_instance after.txt
+    run fingerprint_section before.txt rows
+    assert_output "$(fingerprint_section after.txt rows)"
+    assert_output --partial 'openmrs.visit 2'
+    run fingerprint_section before.txt objects
+    assert_output "$(fingerprint_section after.txt objects)"
+    assert_output --partial 'openmrs function answer'
+    assert_output --partial 'openmrs view visit_ids'
+}
+
+@test "a wrong ARCHIVE_PASSWORD is refused before any volume is created, naming ARCHIVE_PASSWORD" {
+    encrypted_mysqlsh_dump "$SRC_DB" openmrs-db.mysqlsh.tar.gpg right-pw
+    ARCHIVE_PASSWORD=wrong-pw restore_mysqlsh openmrs-db.mysqlsh.tar.gpg create_instance_84
+    assert_failure
+    assert_output --partial "error: couldn't decrypt openmrs-db.mysqlsh.tar.gpg (is ARCHIVE_PASSWORD right?)"
+    refute_output --partial wrong-pw
+    run instance_volumes
+    assert_output ''
+    assert_no_leftovers "$NAME"
+}
+
+@test "an encrypted dump without ARCHIVE_PASSWORD is refused before any container or volume" {
+    encrypted_mysqlsh_dump "$SRC_DB" openmrs-db.mysqlsh.tar.gpg some-pw
+    unset ARCHIVE_PASSWORD
+    restore_mysqlsh openmrs-db.mysqlsh.tar.gpg create_instance_84
+    assert_failure
+    assert_output --partial 'error: ARCHIVE_PASSWORD must be set to restore openmrs-db.mysqlsh.tar.gpg'
+    run instance_volumes
+    assert_output ''
+    assert_no_leftovers "$NAME"
+}
+
+@test "an encrypted tar that holds no MySQL Shell dump is refused before creating anything" {
+    mkdir notadump && echo x > notadump/f
+    ARCHIVE_PASSWORD=some-pw "$UTILS/encrypt.sh" notadump --to=notadump.tar.gpg >/dev/null 2>&1
+    ARCHIVE_PASSWORD=some-pw restore_mysqlsh notadump.tar.gpg create_instance_84
+    assert_failure
+    assert_output --partial "isn't a MySQL Shell dump"
+    run instance_volumes
+    assert_output ''
 }

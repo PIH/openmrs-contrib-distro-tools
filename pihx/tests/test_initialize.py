@@ -43,6 +43,7 @@ class ChooseTest(InitializeTest):
         for name, archive in [("db.7z", "archive.7z"), ("db.sql.7z", "archive.7z"),
                               ("x.zip", "archive.zip"), ("x.tar.gz", "archive.tar.gz"),
                               ("x.tgz", "archive.tar.gz"), ("x.tar", "archive.tar"),
+                              ("x.tar.gpg", "archive.tar.gpg"),
                               ("x.sql", None), ("x.sql.gz", None), ("x", None)]:
             with self.subTest(name=name):
                 self.assertEqual(initialize.archive_name_for(name), archive)

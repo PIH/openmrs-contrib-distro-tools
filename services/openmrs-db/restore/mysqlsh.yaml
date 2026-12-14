@@ -1,18 +1,23 @@
-# initialize, openmrs-db.mysqlsh/ or openmrs-db.mysqlsh.tar: a MySQL Shell dump (util.dumpSchemas'
-# directory, or a .tar of one), which restore/prepare has checked. Extracts it into mysqlsh-staging,
-# starts the instance's server empty, with settings for the load only, and loads the dump into it
-# with util.loadDump from MYSQL_CLIENT_IMAGE's mysqlsh (utils/lib/mysql/mysqlsh-load.sh). The
-# server's first start makes the instance's accounts, as for a mysqldump import, so nothing is reset
-# after it.
+# initialize, openmrs-db.mysqlsh/, openmrs-db.mysqlsh.tar or openmrs-db.mysqlsh.tar.gpg: a MySQL Shell
+# dump (util.dumpSchemas' directory, a .tar of one, or the nightly backup's gpg-encrypted .tar), which
+# restore/prepare has checked. Extracts it into mysqlsh-staging, starts the instance's server empty,
+# with settings for the load only, and loads the dump into it with util.loadDump from
+# MYSQL_CLIENT_IMAGE's mysqlsh (utils/lib/mysql/mysqlsh-load.sh). The server's first start makes the
+# instance's accounts, as for a mysqldump import, so nothing is reset after it.
 
 services:
   extract-mysqlsh-dump:
-    # Only its busybox tar and cp are used (extract.sh is written for this image).
-    image: ${P7ZIP_IMAGE:?P7ZIP_IMAGE must be set}
+    # The backup-tools image, not P7ZIP_IMAGE, for every kind of entry (so there is one container and
+    # one overlay): it has gpg for a .tar.gpg, and its GNU tar and cp do for a directory or a .tar
+    # what busybox's do (extract.sh uses nothing else of 7-Zip for them).
+    image: ${PIHX_IMAGE_BACKUP_TOOLS:?PIHX_IMAGE_BACKUP_TOOLS must be set (pihx sets it)}
+    pull_policy: missing
     container_name: ${SERVICE_NAME}-extract-mysqlsh-dump
     environment:
-      # extract.sh's own messages, which initialize prints (the rest stays in the log).
+      # extract.sh's and decrypt.sh's own messages, which initialize prints (the rest stays in the log).
       - "MESSAGE_PREFIX=pihx-restore: "
+      # For a .tar.gpg, by name: the passphrase is never on a command line or in a file.
+      - ARCHIVE_PASSWORD
       # A directory is mounted as dump, which extract.sh copies.
       - SOURCE_NAME=${OPENMRS_DB_RESTORE_ARCHIVE:-dump}
     volumes:
@@ -24,13 +29,43 @@ services:
         bind:
           create_host_path: false
       - ${PIHX_TOOLS}/utils/lib/in-container/extract.sh:/extract.sh:ro
+      - ${PIHX_TOOLS}/utils/lib/in-container/decrypt.sh:/decrypt.sh:ro
       - mysqlsh-staging:/staging
     command:
       - sh
       - -c
       - |
         set -e
-        ROOT=$$(sh /extract.sh "/source/$$SOURCE_NAME" /staging/raw --print-root)
+        case "$$SOURCE_NAME" in
+            *.tar.gpg)
+                # Decrypted straight into tar: the decrypted tar is never on disk. A pipe has no
+                # status of its own in sh, so decrypt.sh leaves its own in a file; if it failed (a
+                # wrong passphrase, a damaged or cut-short file) it has printed why, and tar's
+                # complaint about what was left of the stream isn't wanted.
+                mkdir -p /staging/raw
+                rc=0
+                { sh /decrypt.sh --passphrase-var=ARCHIVE_PASSWORD --name=openmrs-db.mysqlsh.tar.gpg \
+                    "/source/$$SOURCE_NAME" || echo $$? > /tmp/decrypt-status; } |
+                    tar -x -f - -C /staging/raw || rc=$$?
+                if [ -s /tmp/decrypt-status ]; then
+                    exit 1
+                fi
+                if [ "$$rc" -ne 0 ]; then
+                    echo "pihx-restore: error: $$SOURCE_NAME isn't a tar archive once decrypted" >&2
+                    exit 1
+                fi
+                # What extract.sh --print-root says: the one top-level directory, if that is all.
+                top=$$(find /staging/raw -mindepth 1 -maxdepth 1)
+                if [ -n "$$top" ] && [ "$$(echo "$$top" | wc -l)" -eq 1 ] && [ -d "$$top" ]; then
+                    ROOT=$$top
+                else
+                    ROOT=/staging/raw
+                fi
+                ;;
+            *)
+                ROOT=$$(sh /extract.sh "/source/$$SOURCE_NAME" /staging/raw --print-root)
+                ;;
+        esac
         if [ ! -f "$$ROOT/@.json" ]; then
             echo "pihx-restore: error: $$SOURCE_NAME isn't a MySQL Shell dump (no @.json)" >&2
             exit 1

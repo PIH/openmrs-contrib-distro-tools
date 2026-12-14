@@ -19,6 +19,7 @@ restore:
   - names: [openmrs-db.datadir/]
     overlay: restore/datadir.yaml
     after: restore/reset-accounts.yaml
-  # A MySQL Shell dump (util.dumpSchemas' directory, or a .tar of one), for a MySQL 5.7+ instance.
-  - names: [openmrs-db.mysqlsh/, openmrs-db.mysqlsh.tar]
+  # A MySQL Shell dump (util.dumpSchemas' directory, a .tar of one, or the nightly backup's
+  # gpg-encrypted .tar), for a MySQL 5.7+ instance.
+  - names: [openmrs-db.mysqlsh/, openmrs-db.mysqlsh.tar, openmrs-db.mysqlsh.tar.gpg]
     overlay: restore/mysqlsh.yaml

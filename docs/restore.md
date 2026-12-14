@@ -33,7 +33,7 @@ archive password.
 | `openmrs-db` | `openmrs-db.sql.7z`, `openmrs-db.sql.zip` | an archive holding one dump (e.g. from `backup-mysqldump`) |
 | `openmrs-db` | `openmrs-db.percona.7z`, `openmrs-db.percona/` | a Percona/xtrabackup backup ([below](#percona-backups)), then the [accounts reset](#database-accounts-after-a-physical-restore) |
 | `openmrs-db` | `openmrs-db.datadir/` | a ready MySQL data directory, copied in, then the accounts reset |
-| `openmrs-db` | `openmrs-db.mysqlsh/`, `openmrs-db.mysqlsh.tar` | a MySQL Shell dump (`util.dumpSchemas`), or a `.tar` of one, loaded with `util.loadDump` into MySQL 5.7 or later ([below](#mysql-shell-dumps)) |
+| `openmrs-db` | `openmrs-db.mysqlsh/`, `openmrs-db.mysqlsh.tar`, `openmrs-db.mysqlsh.tar.gpg` | a MySQL Shell dump (`util.dumpSchemas`), a `.tar` of one, or the nightly backup's gpg-encrypted `.tar` of one, loaded with `util.loadDump` into MySQL 5.7 or later ([below](#mysql-shell-dumps)) |
 | `dhis2-db` | `dhis2-db.sql`, `dhis2-db.sql.gz` | a plain-format `pg_dump`, imported by PostgreSQL on first start |
 | `dhis2-db` | `dhis2-db.sql.7z`, `dhis2-db.sql.zip` | an archive holding one dump |
 | `dhis2` | `dhis2.7z`, `dhis2.tar.gz`, `dhis2.tgz`, `dhis2.tar`, `dhis2.zip` | `dhis2-data`, from an archive: one holding a `dhis2/` directory (from the backups service), or `files/` and `apps/` at the top (a legacy DHIS2 home; rename its `dhis2-db` dump `dhis2-db.sql.gz` and its files archive `dhis2.tar.gz`) |
@@ -51,7 +51,7 @@ with a warning).
 
 | Variable | |
 |---|---|
-| `ARCHIVE_PASSWORD` | the password for a protected `.7z`/`.zip`; passed to the restore containers by name, never on a command line or into a file |
+| `ARCHIVE_PASSWORD` | the password for a protected `.7z`/`.zip`, or the passphrase of an `openmrs-db.mysqlsh.tar.gpg`; passed to the restore containers by name, never on a command line or into a file |
 | `OPENMRS_DATA_OWNER` | `<uid>:<gid>` for a restored `openmrs-data` ([below](#openmrs-data-after-a-restore)) |
 | `PIHX_INITIALIZE_TIMEOUT` | seconds to wait for a restored database to become healthy (default 3600: a large import, or crash recovery of a large data directory, can take long) |
 | `SKIP_DISK_SPACE_CHECK=true` | skips the free-space check: initialize refuses, before any volume exists, if Docker's volumes clearly haven't room (directories and contents as they are, archives twice, plus 10%) |
@@ -150,6 +150,16 @@ pihx <name> initialize --from run
 
 An `openmrs-db.mysqlsh/` entry is a dump directory as MySQL Shell's `util.dumpSchemas` writes it, and
 `openmrs-db.mysqlsh.tar` is a plain `.tar` of one (a single top-level directory is unwrapped).
+`openmrs-db.mysqlsh.tar.gpg` is what the nightly backup writes with `OPENMRS_DB_BACKUP_FORMAT=mysqlsh`
+([Backup formats](backups.md#backup-formats)): such a `.tar`, encrypted with gpg. Give its passphrase in
+`ARCHIVE_PASSWORD`, as for a `.7z`; `initialize` decrypts it straight into the staging volume
+(`utils/lib/in-container/decrypt.sh` piped into `tar`, in the backup-tools image), so the decrypted
+`.tar` is never on disk, and the passphrase reaches the containers by name only. A run directory from
+`copy-backup` restores as it is. A wrong passphrase, or a damaged or cut-short file, fails
+(`error: couldn't decrypt openmrs-db.mysqlsh.tar.gpg (is ARCHIVE_PASSWORD right?)`) before any volume
+is created, and a `.tar.gpg` with no `ARCHIVE_PASSWORD` is refused at once
+(`error: ARCHIVE_PASSWORD must be set to restore openmrs-db.mysqlsh.tar.gpg`). The check below reads
+it once, decrypting all of it (as it reads a `.tar` through), before the restore reads it again.
 `initialize` copies or extracts it into a temporary `mysqlsh-staging` volume, starts the instance's
 server empty, and loads the dump into it with `util.loadDump` from `MYSQL_CLIENT_IMAGE`'s `mysqlsh`:
 several tables at once, each table's secondary indexes built after its rows. That is much faster
@@ -158,9 +168,11 @@ and any extra databases it was dumped with (e.g. `bahmni_reports`).
 
 There is no `.7z`, `.zip` or `.gz` form. MySQL Shell already compresses each data file (zstd), and it
 writes a directory, never a stream, so the dump is plain on disk where it is made and where it is
-loaded, whatever it is wrapped in. **A dump of real data is unencrypted**: move it with `ssh`/`scp`
+loaded, whatever it is wrapped in. **A dump you make yourself is unencrypted**: move it with `ssh`/`scp`
 (or `rsync` over ssh), keep it in a directory only you can read, and delete it once the instance is
-restored and checked.
+restored and checked. To encrypt one for storage or
+copying, `ARCHIVE_PASSWORD=<passphrase> openmrs-utils encrypt run/openmrs-db.mysqlsh --to=openmrs-db.mysqlsh.tar.gpg`
+makes the same file the backup does.
 
 Make the dump with `mysqlsh` from the `mysql:8.4` image, which dumps 5.6 and 8.4 servers alike, on
 the source server's Docker network, with root's password on standard input (never on the command
@@ -243,7 +255,7 @@ can replace them, and they keep root's access), and so do those of the other dat
 there, one whose definer the instance lacks fails when run, so create that account on the instance
 or re-create the object with a definer it has.
 
-**Disk space.** The [check](#disk-space) counts the dump as it is (twice, for a `.tar`), but the
+**Disk space.** The [check](#disk-space) counts the dump as it is (twice, for a `.tar` or `.tar.gpg`), but the
 loaded database is several times larger: the data files are compressed, and the indexes are built
 from the rows. A 3.5 GB dump of Mirebalais became about 40 GB of `db-data`. Leave room for that.
 

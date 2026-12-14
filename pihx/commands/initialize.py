@@ -33,8 +33,9 @@ from pihx.commands.instance_cmds import tools_dir
 USAGE = ("usage: pihx <instance> initialize --from <dir> | --from-image <image> [--pull] "
          "[--replace [--archive-to=<dir> | --no-archive]]")
 # What an archive is mounted as, archive.<ext>, so the extractor knows it (utils/lib/in-container/
-# extract.sh); tgz is extracted as tar.gz.
-ARCHIVE_EXTENSIONS = ("7z", "zip", "tar.gz", "tgz", "tar")
+# extract.sh); tgz is extracted as tar.gz. A .tar.gpg (openmrs-db.mysqlsh.tar.gpg) is decrypted by the
+# overlay that takes it.
+ARCHIVE_EXTENSIONS = ("7z", "zip", "tar.gz", "tgz", "tar", "tar.gpg")
 # The directory a seed image holds.
 SEED_DIR = "/seed"
 VARIABLE = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)")
@@ -555,6 +556,15 @@ class Restore:
     def prepare(self):
         """Each restored service's restore/prepare, before anything is created: its KEY=value lines
         are values for this run only (e.g. openmrs' OPENMRS_DATA_OWNER)."""
+        if any((c.service.dir / "restore" / "prepare").is_file() for c in self.choices):
+            # A hook may run an image of this repo that an overlay names (mysqlsh-restore-check.sh
+            # reads a .tar.gpg in backup-tools): here, or built, before it runs, and its reference
+            # (PIHX_IMAGE_<NAME>) among the hook's values.
+            try:
+                images_module.ensure_named(self.compose, self.overlays)
+            except images_module.ImageError as e:
+                raise CliError(f"{e}. Nothing was changed.") from None
+            self.extra.update(images_module.references(self.inst.tools, self.overlays))
         for choice in self.choices:
             out = self._run_hook(choice.service, "prepare")
             for line in (out or "").splitlines():
