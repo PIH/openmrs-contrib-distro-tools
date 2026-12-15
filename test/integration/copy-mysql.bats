@@ -24,6 +24,13 @@ setup_file() {
         INSERT INTO openmrs.obs VALUES (1, 1, 1.50), (2, 1, 2.25), (3, 2, 3.00), (4, 3, 4.75), (5, 3, NULL);
         CREATE DEFINER=\`openmrs\`@\`%\` SQL SECURITY DEFINER VIEW openmrs.encounter_names AS
             SELECT id, name FROM openmrs.encounter;"
+    # A table with 40 zero-default columns with long names: the one ALTER that drops their defaults
+    # is far over GROUP_CONCAT's default 1024 characters.
+    local columns='' i
+    for i in $(seq 1 40); do
+        columns+=", date_column_with_a_long_descriptive_name_$i DATETIME NOT NULL DEFAULT '0000-00-00 00:00:00'"
+    done
+    mysql_exec "$SOURCE_DB" openmrs "CREATE TABLE openmrs.many_zero_defaults (id INT PRIMARY KEY$columns) ENGINE=InnoDB;"
 }
 teardown_file() { common_teardown_file; }
 
@@ -69,6 +76,11 @@ contents() { # <container> <root password>
     run mysql_exec "$COPY" "$pw" "SELECT column_name, IFNULL(column_default, 'none') FROM information_schema.columns
                                   WHERE table_schema = 'openmrs' AND table_name = 'encounter' AND column_name = 'created'"
     assert_output $'created\tnone'
+    # All 40 of a table whose ALTER is longer than GROUP_CONCAT's default limit, too.
+    run mysql_exec "$COPY" "$pw" "SELECT COUNT(*), SUM(column_default IS NOT NULL) FROM information_schema.columns
+                                  WHERE table_schema = 'openmrs' AND table_name = 'many_zero_defaults'
+                                    AND column_name LIKE 'date_column%'"
+    assert_output $'40\t0'
     run mysql_exec "$COPY" "$pw" 'SELECT @@innodb_flush_method, @@log_bin, VERSION()'
     assert_output --regexp $'^fsync\t0\t8\\.4\\.'
 }

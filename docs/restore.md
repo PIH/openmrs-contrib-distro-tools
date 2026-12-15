@@ -411,9 +411,9 @@ server version doesn't matter to the restore. `initialize --replace` puts it int
 already exists, replacing its `db-data` and leaving `openmrs-data` and every other volume alone
 ([Replacing an existing instance's volumes](#replacing-an-existing-instances-volumes)).
 
-An instance managed by Puppet follows the
-[Puppet runbook](https://github.com/PIH/mirebalais-puppet/blob/master/docs/docker-migration/runbooks/restore-legacy-into-openmrs-docker.md).
-Otherwise, in order:
+On an instance managed by Puppet, also follow step 8 of the
+[Puppet runbook](https://github.com/PIH/mirebalais-puppet/blob/master/docs/docker-migration/runbooks/restore-legacy-into-openmrs-docker.md)
+for the hold, the tag order and the apply. In order:
 
 1. **Run `check-mysql-upgrade`, and fix what it reports in the source database.** Run it against a copy
    first if you'd rather not load the source.
@@ -548,7 +548,8 @@ Strict mode applies to what happens next, and the same test records it. On the l
 another column works, and so does `SET date = date` (nothing changes). An update that writes the zero
 date as part of a changed row, and an insert of a new zero date, fail with error 1292 (`Incorrect
 datetime value`). So an application that rewrites every column of such a row (Hibernate does) will
-fail on it, which is why step 1 fixes them (set a real date or NULL) before the move.
+fail on it. Fix them, setting a real date or `NULL`: in the source at step 1, before the move, or
+on 8.4 at step 7, before the first start.
 
 ## Disk space
 

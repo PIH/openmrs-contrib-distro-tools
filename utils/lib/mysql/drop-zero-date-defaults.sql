@@ -1,3 +1,6 @@
+-- GROUP_CONCAT below builds one ALTER per table: the 1024-character default would cut a table with
+-- many zero-default columns short.
+SET SESSION group_concat_max_len = 1048576;
 DROP PROCEDURE IF EXISTS drop_zero_date_defaults;
 DELIMITER //
 CREATE PROCEDURE drop_zero_date_defaults()
