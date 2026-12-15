@@ -156,9 +156,9 @@ binlog_files() { # <instance>
     # the optimizer picks its own search depth, instead of trying every join order of a large report query
     run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@optimizer_search_depth'
     assert_output 0
-    # binary logging stays at the 8.x default (on, 30 days)
+    # binary logging stays on, kept 7 days
     run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@log_bin, @@binlog_expire_logs_seconds'
-    assert_output $'1\t2592000'
+    assert_output $'1\t604800'
     run mysql_exec "$name-openmrs-db" openmrs 'SELECT plugin FROM mysql.user WHERE user="openmrs"'
     assert_output caching_sha2_password
 }
