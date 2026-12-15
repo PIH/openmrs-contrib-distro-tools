@@ -42,6 +42,7 @@ case "$1" in
         case " $* " in
             *" --name new "*) echo 0123456789ab ;;
             *mysqlsh-load.sh*) if [ -n "${STUB_HANG_LOAD:-}" ]; then touch "$STUB_LOG.hang"; sleep 60; fi
+                               echo "stub MySQL Shell message"
                                [ -z "${STUB_FAIL_LOAD:-}" ] || exit 1 ;;
         esac ;;
     inspect)
@@ -289,12 +290,16 @@ run_line() { grep -E -- '^run .*--name new ' "$STUB_LOG"; }
     assert_failure
     assert_equal "$status" 1
     assert_output --partial 'error:'
+    assert_output --partial 'new-load.log'
+    grep -q 'stub MySQL Shell message' new-load.log
+    assert_equal "$(stat -c %a new-load.log)" 600
     run grep -x -- 'rm -f new' "$STUB_LOG"
     assert_success
     run grep -E -- '^(rm|stop|kill|restart|start)( .*)? src$' "$STUB_LOG"
     assert_failure
     [ ! -e new-data ]
     [ ! -e pw ]
+    rm -f new-load.log
     STUB_FAIL_LOAD=1 run copy --image=mysql:5.6
     assert_failure
     run grep -E -- '^(rm|stop|kill|restart|start)( .*)? src$' "$STUB_LOG"

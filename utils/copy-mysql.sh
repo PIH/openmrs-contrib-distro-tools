@@ -35,7 +35,12 @@
 # as initialize loads one, with the change buffer on and merged by a slow shutdown, then the tables
 # analyzed. A copy below 5.7, which util.loadDump can't load into, gets a mysqldump without definers.
 # An 8.4 copy then has its zero-date column defaults dropped (lib/mysql/drop-zero-date-defaults.sql).
-# The dump is kept in a directory beside --data-dir while it runs, and removed however the run ends.
+# The dump is kept in a directory beside --data-dir while it runs, and removed however the run ends;
+# only a failed load's messages are kept, in <name>-load.log beside it (mode 0600; it can quote a row).
+# The MySQL Shell dump (consistent: true) briefly takes FLUSH TABLES WITH READ LOCK on the source: it
+# writes nothing, but can stall the source's writes behind a long-running query.
+# Memory: the copy's buffer pool defaults to the source's, so with the source that is two full buffer
+# pools; check `free`, or give --buffer-pool.
 # The copy has the source's TZ, and carries the label org.pih.copy-of=<source container>, which
 # --replace checks. Passwords reach the containers by name or on stdin, never on a command line.
 #
@@ -196,6 +201,10 @@ on_failure "rm -f $(printf %q "$PASSWORD_FILE")"
 # Unencrypted while it exists: mktemp makes it 0700.
 WORK=$(mktemp -d "$(dirname "$DATA_DIR")/.$NAME-dump.XXXXXX")
 on_exit "rm -rf $(printf %q "$WORK")"
+# The load's own output (MySQL Shell's messages, with no password in it) is kept in $WORK; if the run
+# fails, it is copied beside the data directory first (this runs before the line above), and named.
+LOAD_LOG_KEPT="$(dirname "$DATA_DIR")/$NAME-load.log"
+on_failure "[ ! -s $(printf %q "$WORK/load.log") ] || { ( umask 077; cp $(printf %q "$WORK/load.log") $(printf %q "$LOAD_LOG_KEPT") ) && note $(printf %q "The load's messages are in $LOAD_LOG_KEPT."); }"
 
 # The dump. Client containers run as the caller, so the dump's files are the caller's.
 note "Copying $DATABASE from $FROM (MySQL $SOURCE_VERSION) to $NAME ($IMAGE)."
@@ -266,8 +275,8 @@ else
         -v "$UTILS_DIR/lib/mysql/mysqlsh-load.sh:/mysqlsh-load.sh:ro" \
         -v "$UTILS_DIR/lib/mysql/import/hand-routines-to-account.sh:/hand-routines-to-account.sh:ro" \
         --entrypoint bash "$MYSQL_CLIENT_IMAGE" /mysqlsh-load.sh --dump-dir=/work/dump \
-        --threads="$THREADS" --progress-file=/work/load-progress.json | restore_lines ||
-        die "loading the dump into $NAME failed"
+        --threads="$THREADS" --progress-file=/work/load-progress.json | tee "$WORK/load.log" | restore_lines ||
+        die "loading the dump into $NAME failed (MySQL Shell's messages are in $LOAD_LOG_KEPT)"
     # Sets a slow shutdown, which merges the change buffer; the restart is that shutdown.
     run_import_script merge-change-buffer.sh
     note "Restarting $NAME."
