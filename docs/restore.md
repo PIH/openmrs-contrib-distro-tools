@@ -469,9 +469,9 @@ Otherwise, in order:
 7. **Fix zero dates left in the source**, before the first start, with `pihx <name> openmrs-db sql <
    <script>`: on 8.4 every `ALTER TABLE` of a table with a zero column default fails, so drop those
    defaults (all of a table's in one `ALTER`), and set zero dates to `NULL` or a chosen date, with
-   `SET SESSION sql_mode = '';` first in the script. The
-   [Puppet runbook](https://github.com/PIH/mirebalais-puppet/blob/master/docs/docker-migration/runbooks/restore-legacy-into-openmrs-docker.md)
-   ("MySQL 8.4: fix zero dates") has a script that drops every zero column default.
+   `SET SESSION sql_mode = '';` first in the script.
+   [`utils/lib/mysql/drop-zero-date-defaults.sql`](../utils/lib/mysql/drop-zero-date-defaults.sql)
+   drops every zero column default.
 8. **`pihx <name> start`.**
 
 The import in step 5 writes no binary logs, though 8.4 has them on by default: the restore runs the
