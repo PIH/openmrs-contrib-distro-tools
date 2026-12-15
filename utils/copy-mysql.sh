@@ -43,7 +43,8 @@
 #   copied <source> (<version>) to <name> (<image>) on 127.0.0.1:<port> in <s>s
 # and the copy running. Progress and errors go to stderr.
 # Exit status: 0 when copied; 1 when it failed, after removing the container, data directory and
-# password file it made (never anything of the source); 2 for a usage error or a refusal, with
+# password file it made (never anything of the source); 130, 143 or 129 when interrupted (INT, TERM,
+# HUP), after the same cleanup; 2 for a usage error or a refusal, with
 # nothing changed.
 
 set -euo pipefail
@@ -52,6 +53,12 @@ set -euo pipefail
 
 # A usage error or refusal: exit 2, nothing changed.
 refuse() { echo "error: $*" >&2; _ERROR_REPORTED=true; exit 2; }
+
+# Bash runs the EXIT trap on a fatal signal with status 0, which would skip the on_failure cleanup:
+# a signal exits with its own non-zero status instead, so Ctrl-C removes the half-made copy too.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 START=$SECONDS
 FROM='' NAME='' PORT='' PASSWORD_FILE='' OPTIONS_FILE='' BUFFER_POOL='' DATA_DIR=''
@@ -123,7 +130,7 @@ if [ -e "$DATA_DIR" ] && ! { $REPLACING && [ "$OLD_DATA_DIR" = "$DATA_DIR" ]; };
 fi
 
 mysql_connect "$DB_PASSWORD"
-SOURCE_VERSION=$(sql 'SELECT VERSION()') || die "can't read the version of $FROM (is MYSQL_PASSWORD right?)"
+SOURCE_VERSION=$(sql "SELECT SUBSTRING_INDEX(VERSION(), '-', 1)") || die "can't read the version of $FROM (is MYSQL_PASSWORD right?)"
 SOURCE_MAJOR=$(major "$SOURCE_VERSION")
 if [ -z "$OPTIONS_FILE" ] && [ "$IMAGE_MAJOR" != 8.4 ] && [ "$IMAGE_MAJOR" != "$SOURCE_MAJOR" ]; then
     refuse "no tested options for $IMAGE (MySQL $IMAGE_MAJOR) from a $SOURCE_MAJOR source: pass --options-file"

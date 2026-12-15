@@ -12,6 +12,7 @@ setup() {
     # STUB_LABEL as its org.pih.copy-of label and STUB_MOUNT as the source of its /var/lib/mysql.
     # STUB_VERSION: what the source's select version() says. STUB_TZ: the source's TZ (empty: none).
     # STUB_FAIL_LOAD: the MySQL Shell load (or, for a 5.6 copy, the import) fails.
+    # STUB_HANG_LOAD: the MySQL Shell load waits a minute, after touching $STUB_LOG.hang.
     cat > stub/docker <<'STUB'
 #!/bin/bash
 echo "$*" >> "$STUB_LOG"
@@ -40,7 +41,8 @@ case "$1" in
         [[ " $* " != *" -i "* ]] || cat > /dev/null
         case " $* " in
             *" --name new "*) echo 0123456789ab ;;
-            *mysqlsh-load.sh*) [ -z "${STUB_FAIL_LOAD:-}" ] || exit 1 ;;
+            *mysqlsh-load.sh*) if [ -n "${STUB_HANG_LOAD:-}" ]; then touch "$STUB_LOG.hang"; sleep 60; fi
+                               [ -z "${STUB_FAIL_LOAD:-}" ] || exit 1 ;;
         esac ;;
     inspect)
         case "$*" in
@@ -298,4 +300,27 @@ run_line() { grep -E -- '^run .*--name new ' "$STUB_LOG"; }
     run grep -E -- '^(rm|stop|kill|restart|start)( .*)? src$' "$STUB_LOG"
     assert_failure
     [ ! -e new-data ]
+}
+
+@test "Ctrl-C removes the copy it made, and never stops or removes the source" {
+    # Job control gives the run its own process group, which gets SIGINT as a terminal's Ctrl-C
+    # sends it. A background job starts with SIGINT ignored, which a script can't trap: env puts
+    # it back to its default.
+    set -m
+    STUB_HANG_LOAD=1 env --default-signal=INT "$UTILS/copy-mysql.sh" --from=src --name=new --port=3307 \
+        --password-file=pw > out.txt 2>&1 &
+    pid=$!
+    set +m
+    for _ in $(seq 100); do [ -e "$STUB_LOG.hang" ] && break; sleep 0.1; done
+    [ -e "$STUB_LOG.hang" ]
+    kill -INT -- "-$pid"
+    status=0
+    wait "$pid" || status=$?
+    assert_equal "$status" 130
+    run grep -x -- 'rm -f new' "$STUB_LOG"
+    assert_success
+    run grep -E -- '^(rm|stop|kill|restart|start)( .*)? src$' "$STUB_LOG"
+    assert_failure
+    [ ! -e new-data ]
+    [ ! -e pw ]
 }
