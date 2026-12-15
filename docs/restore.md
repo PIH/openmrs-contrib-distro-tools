@@ -411,9 +411,9 @@ server version doesn't matter to the restore. `initialize --replace` puts it int
 already exists, replacing its `db-data` and leaving `openmrs-data` and every other volume alone
 ([Replacing an existing instance's volumes](#replacing-an-existing-instances-volumes)).
 
-An instance managed by Puppet follows the
-[Puppet runbook](https://github.com/PIH/mirebalais-puppet/blob/master/docs/docker-migration/runbooks/restore-legacy-into-openmrs-docker.md).
-Otherwise, in order:
+On an instance managed by Puppet, also follow step 8 of the
+[Puppet runbook](https://github.com/PIH/mirebalais-puppet/blob/master/docs/docker-migration/runbooks/restore-legacy-into-openmrs-docker.md)
+for the hold, the tag order and the apply. In order:
 
 1. **Run `check-mysql-upgrade`, and fix what it reports in the source database.** Run it against a copy
    first if you'd rather not load the source.
@@ -469,9 +469,9 @@ Otherwise, in order:
 7. **Fix zero dates left in the source**, before the first start, with `pihx <name> openmrs-db sql <
    <script>`: on 8.4 every `ALTER TABLE` of a table with a zero column default fails, so drop those
    defaults (all of a table's in one `ALTER`), and set zero dates to `NULL` or a chosen date, with
-   `SET SESSION sql_mode = '';` first in the script. The
-   [Puppet runbook](https://github.com/PIH/mirebalais-puppet/blob/master/docs/docker-migration/runbooks/restore-legacy-into-openmrs-docker.md)
-   ("MySQL 8.4: fix zero dates") has a script that drops every zero column default.
+   `SET SESSION sql_mode = '';` first in the script.
+   [`utils/lib/mysql/drop-zero-date-defaults.sql`](../utils/lib/mysql/drop-zero-date-defaults.sql)
+   drops every zero column default.
 8. **`pihx <name> start`.**
 
 The import in step 5 writes no binary logs, though 8.4 has them on by default: the restore runs the
@@ -548,7 +548,8 @@ Strict mode applies to what happens next, and the same test records it. On the l
 another column works, and so does `SET date = date` (nothing changes). An update that writes the zero
 date as part of a changed row, and an insert of a new zero date, fail with error 1292 (`Incorrect
 datetime value`). So an application that rewrites every column of such a row (Hibernate does) will
-fail on it, which is why step 1 fixes them (set a real date or NULL) before the move.
+fail on it. Fix them, setting a real date or `NULL`: in the source at step 1, before the move, or
+on 8.4 at step 7, before the first start.
 
 ## Disk space
 
