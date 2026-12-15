@@ -66,21 +66,25 @@ done
 [[ $THREADS =~ ^[0-9]+$ ]] && [ "$THREADS" -ge 1 ] || refuse "--threads must be a positive number"
 [ -z "$OPTIONS_FILE" ] || [ -r "$OPTIONS_FILE" ] || refuse "can't read --options-file $OPTIONS_FILE"
 
-# The image's tag, and its major version (8.4.3 -> 8.4).
+# The image's tag, and its major version (8.4.3 -> 8.4). Content tags only: no digest, no bare name,
+# nothing that isn't a version.
+case $IMAGE in *@*) refuse "--image $IMAGE: use a version tag, not a digest" ;; esac
 case "${IMAGE##*/}" in
     *:*) TAG=${IMAGE##*:} ;;
     *) refuse "--image $IMAGE needs a tag, e.g. mysql:8.4: images are used by content tag" ;;
 esac
+[[ $TAG =~ ^[0-9]+\.[0-9]+ ]] || refuse "--image $IMAGE: the tag must be a version like 8.4 or 5.6.51, not $TAG"
 major() { echo "$1" | sed -E 's/^([0-9]+\.[0-9]+).*/\1/'; }
 IMAGE_MAJOR=$(major "$TAG")
 
 DB_CONTAINER=$FROM
+[ -n "${MYSQL_PASSWORD:-}${MYSQL_ROOT_PASSWORD:-}" ] || refuse "MYSQL_PASSWORD must be set: the root password of $FROM"
 mysql_password
 
 # Docker: the source, and any existing --name.
-[ "$(docker inspect -f '{{.State.Running}}' "$FROM" 2>/dev/null || true)" = true ] ||
+[ "$(docker container inspect -f '{{.State.Running}}' "$FROM" 2>/dev/null || true)" = true ] ||
     refuse "$FROM is not running: start it first"
-if existing_label=$(docker inspect -f '{{index .Config.Labels "org.pih.copy-of"}}' "$NAME" 2>/dev/null); then
+if existing_label=$(docker container inspect -f '{{index .Config.Labels "org.pih.copy-of"}}' "$NAME" 2>/dev/null); then
     $REPLACE || refuse "container $NAME already exists: pass --replace to replace it, if it is a copy of $FROM"
     [ "$existing_label" = "$FROM" ] || refuse "container $NAME is not a copy of $FROM: won't replace it"
 fi
