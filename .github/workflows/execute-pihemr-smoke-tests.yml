@@ -116,6 +116,28 @@ jobs:
       - name: Run smoke tests
         run: .openmrs-contrib-distro-tools/bin/openmrs-docker ${{ env.INSTANCE_NAME }} run-service openmrs-smoke-tests ./execute-smoke-tests.sh ${{ inputs.suite }}
 
+      # The job log has the server's output only up to `wait`. An SQL error the UI doesn't show (a strict
+      # sql_mode rejection on 8.4, say) fails no test, so keep the logs and flag such lines; this step
+      # warns, it doesn't fail the job.
+      - name: Save server logs and flag SQL errors
+        id: server-logs
+        if: always()
+        env:
+          LOG_DIR: ${{ github.workspace }}/smoke-test-logs
+        run: |
+          mkdir -p "$LOG_DIR"
+          for svc in openmrs openmrs-db; do
+            .openmrs-contrib-distro-tools/bin/openmrs-docker "$INSTANCE_NAME" compose logs --no-color "$svc" > "$LOG_DIR/$svc.log" 2>&1 || true
+          done
+          pattern='Data too long|Data truncat|Incorrect (date|datetime|time|integer|decimal|double|string) value|Out of range value|doesn.t have a default value|Division by 0|Invalid default value'
+          if grep -E -h "$pattern" "$LOG_DIR"/*.log > "$LOG_DIR/sql-errors.txt"; then
+            n=$(wc -l < "$LOG_DIR/sql-errors.txt")
+            echo "::warning title=SQL errors in the server log::$n line(s); see smoke-test-logs/sql-errors.txt in the artifact"
+            { echo "### SQL errors in the server log ($n lines)"; echo '```'; head -n 50 "$LOG_DIR/sql-errors.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            rm -f "$LOG_DIR/sql-errors.txt"
+          fi
+
       - name: Upload smoke test results
         if: always()
         uses: actions/upload-artifact@v7
@@ -125,6 +147,7 @@ jobs:
           path: |
             ${{ github.workspace }}/smoke-test-output
             ${{ github.workspace }}/smoke-test-screenshots
+            ${{ github.workspace }}/smoke-test-logs
           if-no-files-found: ignore
 
   notify-ci-dashboard:
