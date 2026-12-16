@@ -47,7 +47,7 @@ manifest's `capture-env` says):
 
 Defaults live in the tools directory, so one can't be dropped by deleting a line from an instance's file;
 set it to the value you want instead. Binary logging, e.g. for a CDC tool such as Debezium, is left
-at the server's default: off on MySQL 5.6 and MariaDB, on (30-day expiry) on MySQL 8+. Either way,
+at the server's default: off on MySQL 5.6 and MariaDB, on on MySQL 8+ (8.4's option set keeps 7 days; below). Either way,
 a dump that `initialize` imports isn't logged: the restore runs the server with `--skip-log-bin`,
 and the next start logs again ([From MySQL 5.6 to 8.4](../../docs/restore.md#from-mysql-56-to-84)).
 To turn it on for 5.6, in `openmrs-db.env`:
@@ -87,13 +87,14 @@ and Puppet's tests check its own copies against it. Why each option:
   so a report joining 30-odd tables spent minutes or more choosing a plan before reading a row. On a copy of
   Mirebalais, one report took 410 s with the default and under a second with `0`. endTB's 8.4 upgrade
   found the same.
+- `binlog_expire_logs_seconds`: `604800`, 7 days instead of 8.4's 30. Binary logging stays on, as 8.4
+  has it (decided for UHM-3175): nightly backups make a week ample, and a busy server's logs fill the
+  disk at 30 days. 8.4 has no `expire_logs_days`; set this per instance to change one server's expiry.
 
 Not set: `mysql_native_password` (not loaded in 8.4; accounts use `caching_sha2_password`, which the
 8.4 client and current connectors support), and `restrict_fk_on_non_standard_key` (not needed by any test so far, so it isn't added unless one shows it is).
 
-Binary logging stays at 8.4's default: on, with a 30-day expiry. `binlog_expire_logs_seconds` replaces
-`expire_logs_days`, which 8.4 no longer has; set `OPENMRS_DB_OPT_binlog_expire_logs_seconds` per
-instance to change that server's expiry. [`accounts.sh`](../../utils/lib/mysql/accounts.sh) needs no change on 8.4:
+[`accounts.sh`](../../utils/lib/mysql/accounts.sh) needs no change on 8.4:
 it creates accounts with `CREATE USER ... IDENTIFIED BY`, which uses the server's default plugin.
 
 ## MySQL accounts
