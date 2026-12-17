@@ -157,7 +157,8 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
         OPENMRS_DB_LOAD_BUFFER_POOL_SIZE=268435456 OPENMRS_DB_LOAD_THREADS=2 OPENMRS_DB_LOAD_DDL_BUFFER_SIZE=16777216)
     local dir="$BATS_TEST_TMPDIR/instance"
     make_instance "$dir"
-    instance_compose "$dir" "${ALL_SERVICES// /,}" "${@/#/+}" -- config -q
+    # OVERLAY_CONFIG_ARGS: what config prints (default: nothing, only the check)
+    instance_compose "$dir" "${ALL_SERVICES// /,}" "${@/#/+}" -- config ${OVERLAY_CONFIG_ARGS:--q}
 }
 
 @test "dev, build and every restore overlay is valid with the services" {
@@ -231,16 +232,68 @@ overlay_config() { # <overlay...>, under openmrs/modes/ or services/
     assert_output --partial 'init: true'
 }
 
-@test "openmrs-db gets its OPENMRS_DB_OPT_* server options from its defaults and its file" {
+@test "openmrs-db's server gets the toolkit and its own options dirs, and its env defaults set no OPENMRS_DB_OPT_" {
     local dir="$BATS_TEST_TMPDIR/instance"
     EXTRA_ENV=()
     make_instance "$dir"
     echo "OPENMRS_DB_OPT_max_allowed_packet=256M" > "$dir/openmrs-db.env"
     run instance_compose "$dir" openmrs-db -- config openmrs-db
     assert_success
-    assert_output --partial 'OPENMRS_DB_OPT_character_set_server: utf8'
+    assert_output --partial 'server-entrypoint.sh'
+    assert_output --partial 'MYSQL_SERVICE_OPTIONS_DIR: /pihx-mysql-service'
+    assert_output --partial 'target: /pihx-mysql'
+    assert_output --partial 'target: /pihx-mysql-service'
+    assert_output --partial 'utils/lib/mysql'
+    assert_output --partial 'services/openmrs-db/options'
+    # an instance's own option still reaches the container, to win over the files
     assert_output --partial 'OPENMRS_DB_OPT_max_allowed_packet: 256M'
-    refute_output --partial 'log_bin:'
+    run grep '^OPENMRS_DB_OPT_' "$REPO_ROOT/services/openmrs-db/env.defaults"
+    assert_failure
+    # the dump restore overlay keeps the entrypoint and both mounts, and adds its own options
+    OVERLAY_CONFIG_ARGS="openmrs-db" run overlay_config services/openmrs-db/restore/dump.yaml
+    assert_success
+    assert_output --partial 'server-entrypoint.sh'
+    assert_output --partial 'target: /pihx-mysql-service'
+    assert_output --partial 'OPENMRS_DB_OPT_skip_log_bin'
+}
+
+@test "no service's env.defaults sets a variable with the MYSQL_OPT_PREFIX its compose file gives" {
+    local compose svc prefix failures=""
+    for compose in "$REPO_ROOT"/services/*/compose.yaml; do
+        svc=$(basename "$(dirname "$compose")")
+        prefix=$(sed -n 's/^ *MYSQL_OPT_PREFIX: *//p' "$compose" | head -1)
+        [ -n "$prefix" ] || continue
+        if grep -q "^$prefix" "$REPO_ROOT/services/$svc/env.defaults" 2>/dev/null; then
+            failures+="$svc: env.defaults sets $prefix*"$'\n'
+        fi
+    done
+    [ -z "$failures" ] || fail "$failures"
+}
+
+@test "every .options file under utils/lib/mysql/options and services/*/options parses" {
+    local file base engine version dir failures="" opts_dir
+    for file in "$REPO_ROOT"/utils/lib/mysql/options/*.options "$REPO_ROOT"/services/*/options/*.options; do
+        [ -f "$file" ] || continue
+        base=$(basename "$file" .options)
+        dir=$(dirname "$file")
+        engine=mysql
+        version=8.4
+        case "$base" in
+            base) ;;
+            *-*) engine=${base%%-*}; version=${base#*-} ;;
+            *) engine=$base ;;
+        esac
+        case "$dir" in
+            */utils/lib/mysql/options) opts_dir= ;;
+            *) opts_dir=$dir ;;
+        esac
+        # the toolkit's options sit next to the script, so a service's file is read through
+        # --service-options and the toolkit's own through its own directory
+        run bash "$REPO_ROOT/utils/lib/mysql/server-options.sh" ${opts_dir:+--service-options="$opts_dir"} \
+            --engine="$engine" --version="$version"
+        if [ "$status" -ne 0 ]; then failures+="$file: $output"$'\n'; fi
+    done
+    [ -z "$failures" ] || fail "$failures"
 }
 
 @test "the accounts and logins PETL declares reach openmrs-db's and sqlserver's setup only when the instance has both, and openmrs-db and sqlserver don't mention PETL" {

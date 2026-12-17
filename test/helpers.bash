@@ -268,16 +268,10 @@ create_instance() { # <name> [create options...]
     "$BIN/openmrs-docker" "$name" create "$@" >/dev/null
 }
 
-# The MySQL 8.4 option set (utils/lib/mysql/8.4.options) as openmrs-db.env lines, prefixed OPENMRS_DB_OPT_,
-# as services/openmrs-db/README.md says to add them.
-mysql_84_options() {
-    sed -n "s/^[a-z]/OPENMRS_DB_OPT_&/p" "$REPO_ROOT/utils/lib/mysql/8.4.options"
-}
-
-# As create_instance, with openmrs-db on MySQL 8.4 and its 8.4 options (mysql_84_options).
+# As create_instance, with openmrs-db on MySQL 8.4: the tag alone brings its 8.4 options (the toolkit's
+# and openmrs-db's options files).
 create_instance_84() { # <name> [create options...]
     create_instance "$@"
-    mysql_84_options >> "$(env_file_of "$1" openmrs-db)"
     set_env_value "$1" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
 }
 

@@ -202,7 +202,6 @@ rows_of() { # <file>
 
     "$BIN/pihx" "$RESTORED" create --services=openmrs-db,openmrs >/dev/null
     set_env_value "$RESTORED" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
-    mysql_84_options >> "$(env_file_of "$RESTORED" openmrs-db)"
     ARCHIVE_PASSWORD="$BACKUP_ARCHIVE_PASSWORD" run timeout 300 "$BIN/pihx" "$RESTORED" initialize --from out
     assert_success
     assert_output --partial "load-mysqlsh-dump: The loaded rows match the dump's checksums"

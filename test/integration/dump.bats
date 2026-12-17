@@ -253,7 +253,6 @@ initialize_from() { # <dump>
 
     NAME="$(instance)"
     create_instance "$NAME" --services=openmrs-db
-    mysql_84_options >> "$(env_file_of "$NAME" openmrs-db)"
     set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
     run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
     assert_success
@@ -345,7 +344,6 @@ EOF
 @test "on 8.4, initialize imports a dump without binlogs; the next start has binary logging on" {
     NAME="$(instance)"
     create_instance "$NAME" --services=openmrs-db
-    mysql_84_options >> "$(env_file_of "$NAME" openmrs-db)"
     set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
     set_env_value "$NAME" openmrs-db OPENMRS_DB_OPT_log_bin mysql-bin
     write_tiny_dump out.sql
@@ -368,7 +366,6 @@ EOF
 @test "on 8.4, initialize imports with a 2G redo log, no doublewrite, no flush per commit and the change buffer on; the next start has the defaults" {
     NAME="$(instance)"
     create_instance "$NAME" --services=openmrs-db
-    mysql_84_options >> "$(env_file_of "$NAME" openmrs-db)"
     set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
     set_env_value "$NAME" openmrs-db OPENMRS_DB_OPT_innodb_flush_log_at_trx_commit 1
     # The dump records the importing server's settings.
@@ -402,7 +399,6 @@ EOF
     MYSQL_PASSWORD=openmrs "$UTILS/backup-mysqldump.sh" --container="$src" --output=out.sql 2>/dev/null
     NAME="$(instance)"
     create_instance "$NAME" --services=openmrs-db
-    mysql_84_options >> "$(env_file_of "$NAME" openmrs-db)"
     set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
     run_initialize "$NAME" --from "$(from_folder openmrs-db.sql out.sql)"
     assert_success

@@ -137,16 +137,15 @@ binlog_files() { # <instance>
     wait_for_mysql "$name-openmrs-db" root openmrs
 }
 
-# The MySQL 8.4 option set is data, in utils/lib/mysql/8.4.options, so this test, the README and
-# Puppet's tests use one copy. Appending its lines, prefixed, to an instance's openmrs-db.env is the
-# documented way to use it (mysql_84_options).
-@test "an 8.4 instance with the documented options runs utf8mb3 and the 5.6-compatible sql_mode" {
+# The MySQL 8.4 options are the toolkit's and openmrs-db's options files, which apply by themselves on
+# an 8.4 server: the image tag is the only setting an instance needs.
+@test "an 8.4 instance gets utf8mb3, the 5.6-compatible sql_mode and optimizer_search_depth=0 from its tag alone" {
     local name
     name="$(instance)"
-    [ -n "$(mysql_84_options)" ] || fail "utils/lib/mysql/8.4.options holds no options"
     create_instance "$name" --services=openmrs-db
-    mysql_84_options >> "$(env_file_of "$name" openmrs-db)"
     set_env_value "$name" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
+    run grep "^OPENMRS_DB_OPT_" "$(env_file_of "$name" openmrs-db)"
+    assert_failure
     start_db "$name"
     run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@version LIKE "8.4%", @@character_set_server, @@collation_server, @@sql_mode'
     assert_output $'1\tutf8mb3\tutf8mb3_general_ci\tSTRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'
@@ -161,4 +160,35 @@ binlog_files() { # <instance>
     assert_output $'1\t604800'
     run mysql_exec "$name-openmrs-db" openmrs 'SELECT plugin FROM mysql.user WHERE user="openmrs"'
     assert_output caching_sha2_password
+}
+
+@test "an instance's OPENMRS_DB_OPT_sql_mode wins over the 8.4 set" {
+    local name
+    name="$(instance)"
+    create_instance "$name" --services=openmrs-db
+    set_env_value "$name" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
+    set_env_value "$name" openmrs-db OPENMRS_DB_OPT_sql_mode NO_ENGINE_SUBSTITUTION
+    start_db "$name"
+    run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@sql_mode, @@character_set_server'
+    assert_output $'NO_ENGINE_SUBSTITUTION\tutf8mb3'
+}
+
+# The restore overlay sets skip_log_bin (as OPENMRS_DB_OPT_*) over the 8.4 set (dump.bats checks the binlog), and the
+# dump loads under the 8.4 sql_mode, which has no ONLY_FULL_GROUP_BY but is strict.
+@test "a dump restored into an 8.4 instance loads with the 8.4 sql_mode and the overlay's skip_log_bin" {
+    local name
+    name="$(instance)"
+    create_instance_84 "$name" --services=openmrs-db
+    cat > dump.sql <<'SQL'
+CREATE DATABASE IF NOT EXISTS openmrs;
+CREATE TABLE openmrs.t (id INT PRIMARY KEY, v VARCHAR(5)) ENGINE=InnoDB;
+INSERT INTO openmrs.t VALUES (1, 'a');
+SQL
+    run_initialize "$name" --from "$(from_folder openmrs-db.sql dump.sql)"
+    assert_success
+    start_db "$name"
+    run mysql_exec "$name-openmrs-db" openmrs 'SELECT COUNT(*) FROM openmrs.t'
+    assert_output 1
+    run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@character_set_server, @@sql_mode NOT LIKE "%ONLY_FULL_GROUP_BY%"'
+    assert_output $'utf8mb3\t1'
 }

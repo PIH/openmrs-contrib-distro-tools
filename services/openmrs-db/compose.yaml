@@ -2,12 +2,14 @@ services:
   openmrs-db:
     container_name: ${SERVICE_NAME}-openmrs-db
     image: ${OPENMRS_DB_IMAGE_NAME}:${OPENMRS_DB_IMAGE_TAG}
-    # Every OPENMRS_DB_OPT_<option> variable becomes a --<option>=<value> server flag, and a mysql image's
-    # first setup refuses a password with a backslash (utils/lib/mysql/server-entrypoint.sh). Anything not
-    # set is the server's own default. The defaults are in env.defaults; an instance's own are in its
-    # openmrs-db.env. The image's own entrypoint then does its usual first-boot setup. OpenMRS reads a
-    # password with a backslash correctly (openmrs-core 2.8.11+, TRUNK-6835), as MariaDB's images set it.
-    entrypoint: ["bash", "/server-entrypoint.sh"]
+    # The server's options are layered (utils/lib/mysql/server-options.sh): the toolkit's options files
+    # (utils/lib/mysql/options), openmrs-db's own (options/ here), then every OPENMRS_DB_OPT_<option>
+    # variable, which an instance sets in its openmrs-db.env and which wins. Anything not set is the
+    # server's own default. A mysql image's first setup refuses a password with a backslash
+    # (utils/lib/mysql/server-entrypoint.sh), then the image's own entrypoint does its usual first-boot
+    # setup. OpenMRS reads a password with a backslash correctly (openmrs-core 2.8.11+, TRUNK-6835), as
+    # MariaDB's images set it.
+    entrypoint: ["bash", "/pihx-mysql/server-entrypoint.sh"]
     env_file:
       - path: ${PIHX_TOOLS}/services/openmrs-db/env.defaults
       - path: ${PIHX_INSTANCE_DIR}/openmrs-db.env
@@ -18,6 +20,7 @@ services:
       MYSQL_PASSWORD: ${OPENMRS_DB_PASSWORD}
       MYSQL_ROOT_PASSWORD: ${OPENMRS_DB_ROOT_PASSWORD}
       MYSQL_OPT_PREFIX: OPENMRS_DB_OPT_
+      MYSQL_SERVICE_OPTIONS_DIR: /pihx-mysql-service
       MYSQL_PASSWORD_VAR: OPENMRS_DB_PASSWORD
       MYSQL_ROOT_PASSWORD_VAR: OPENMRS_DB_ROOT_PASSWORD
       TZ: ${TZ}
@@ -25,7 +28,8 @@ services:
       - ${OPENMRS_DB_PORT}:3306
     volumes:
       - db-data:/var/lib/mysql
-      - ${PIHX_TOOLS}/utils/lib/mysql/server-entrypoint.sh:/server-entrypoint.sh:ro
+      - ${PIHX_TOOLS}/utils/lib/mysql:/pihx-mysql:ro
+      - ${PIHX_TOOLS}/services/openmrs-db/options:/pihx-mysql-service:ro
       # The host's current time zone data: mysql:5.6's is out of date (e.g. Mexico City).
       - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
     healthcheck:

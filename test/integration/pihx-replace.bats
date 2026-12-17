@@ -60,7 +60,6 @@ start_instance() {
 # 8.4 tag and options, as an operator does before the move.
 switch_to_84() {
     cp -p "$(env_file_of "$NAME" openmrs-db)" "$BATS_TEST_TMPDIR/openmrs-db.env.5.6"
-    mysql_84_options >> "$(env_file_of "$NAME" openmrs-db)"
     set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
 }
 

@@ -26,15 +26,19 @@ time for Mexico City).
 
 ## Server options (`OPENMRS_DB_OPT_*`)
 
-Each `OPENMRS_DB_OPT_<option>` variable becomes a `--<option>=<value>` flag on the
+Server options are layered, least to most specific, a later one winning
+([`server-options.sh`](../../utils/lib/mysql/server-options.sh); [Server options](../../docs/services.md#server-options)):
+the toolkit's [options files](../../utils/lib/mysql/options), then openmrs-db's own
+([`options/`](options)), by level (any engine, engine, engine and major.minor), then every
+`OPENMRS_DB_OPT_<option>` variable. Each option becomes a `--<option>=<value>` flag on the
 `mysqld`/`mariadbd` command line, with `_` in the name turned into `-` (MySQL and MariaDB treat the
 two the same in option names). An empty value gives a bare flag: `OPENMRS_DB_OPT_skip_name_resolve=`
 becomes `--skip-name-resolve`. An option not set is left at the server's own default, so the same
 settings carry over to another MySQL or MariaDB version as long as each option exists there.
 
-[`env.defaults`](env.defaults) sets these; an instance changes one in its `openmrs-db.env`, and adds
-any other (at `create`, `OPENMRS_DB_OPT_*` set in your shell go into `openmrs-db.env`, as the
-manifest's `capture-env` says):
+[`options/base.options`](options/base.options) sets these for every version; an instance changes one,
+or adds any other, with a variable in its `openmrs-db.env` (at `create`, `OPENMRS_DB_OPT_*` set in
+your shell go into `openmrs-db.env`, as the manifest's `capture-env` says), which wins over every file:
 
 | Option | Default |
 |---|---|
@@ -45,7 +49,7 @@ manifest's `capture-env` says):
 | `net_read_timeout`, `net_write_timeout` | `3600` |
 | `log_bin_trust_function_creators` | `1` (only matters when binary logging is on, e.g. by default on MySQL 8+: lets PETL create functions) |
 
-Defaults live in the tools directory, so one can't be dropped by deleting a line from an instance's file;
+The defaults live in the tools directory, so one can't be dropped by deleting a line from an instance's file;
 set it to the value you want instead. Binary logging, e.g. for a CDC tool such as Debezium, is left
 at the server's default: off on MySQL 5.6 and MariaDB, on on MySQL 8+ (8.4's option set keeps 7 days; below). Either way,
 a dump that `initialize` imports isn't logged: the restore runs the server with `--skip-log-bin`,
@@ -66,15 +70,13 @@ logging is off, the server can't delete the binlogs it already has.
 ## MySQL 8.4
 
 To run on MySQL 8.4, set `OPENMRS_DB_IMAGE_TAG=8.4` in the instance's `openmrs-db.env` (the default
-stays `5.6`) and add the options in [`utils/lib/mysql/8.4.options`](../../utils/lib/mysql/8.4.options),
-prefixed `OPENMRS_DB_OPT_`:
-
-```sh
-sed -n 's/^[a-z]/OPENMRS_DB_OPT_&/p' tools/utils/lib/mysql/8.4.options >> openmrs-db.env
-```
-
-That file is the one copy of the 8.4 option set, for any MySQL service: the tests take it from there,
-and Puppet's tests check its own copies against it. Why each option:
+stays `5.6`). The 8.4 option set then applies by itself: the server's own version picks the files
+[`utils/lib/mysql/options/mysql-8.4.options`](../../utils/lib/mysql/options/mysql-8.4.options) (for any
+MySQL 8.4 service) and [`options/mysql-8.4.options`](options/mysql-8.4.options) (openmrs-db's), over
+`base.options`. An `OPENMRS_DB_OPT_<option>` of the instance still wins. To see the effective set:
+`SELECT @@sql_mode` and the like, or `SHOW VARIABLES`, or the line the entrypoint logs at each start
+(`pihx <name> logs openmrs-db`), which names the files applied and how many variables, never their values.
+Why each option:
 
 - `character_set_server`, `collation_server`: `utf8mb3` and `utf8mb3_general_ci`, which is what 5.6's
   `utf8` and `utf8_general_ci` are. 8.4's own default is `utf8mb4`, which would mix with OpenMRS's `utf8mb3` data in joins and temporary tables.
