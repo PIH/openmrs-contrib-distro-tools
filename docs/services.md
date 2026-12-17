@@ -323,7 +323,7 @@ and, for what is the service's, a few inputs its compose file or wrappers give:
 
 | File | What it is | The service gives |
 |---|---|---|
-| `8.4.options` | the MySQL 8.4 option set, one `<option>=<value>` per line | its prefix, when an instance adds them (`sed -n 's/^[a-z]/<PREFIX>&/p'`) |
+| `server-options.sh`, `options/` | the server's options, layered from options files and the service's variables ([Server options](#server-options)); `options/` holds the toolkit's own files | `--service-options` (its own `options/` directory), `--prefix` |
 | `server-entrypoint.sh` | the server container's entrypoint: `<prefix><option>` variables become server flags; a backslash password is refused on a mysql image's first setup | `MYSQL_OPT_PREFIX`, `MYSQL_PASSWORD_VAR`, `MYSQL_ROOT_PASSWORD_VAR` (the variable names its messages cite) |
 | `ensure-accounts.sh`, `accounts.sh` | the accounts container: declared accounts made and kept in place | `MYSQL_ACCOUNT_PREFIX`, `DB_HOST`, `MYSQL_USER` (its own account, which can't be declared: without it only `root` is reserved), the two `_VAR` names |
 | `import/*.sh` | mounted into `/docker-entrypoint-initdb.d` around a dump: change buffer on, routines handed to `MYSQL_USER`, tables analyzed, change buffer merged ([Restore](restore.md#from-mysql-56-to-84)) | the mount targets' sort prefixes (`0-`, `zz-`, `zz-zz-`, `zz-zz-zz-`) |
@@ -338,6 +338,33 @@ and, for what is the service's, a few inputs its compose file or wrappers give:
 The files `pihx` finds by name (`summary.sh`, `restore/prepare`, `commands/<name>`, `scripts/backup.sh`
 and the restore overlays) stay in the service's directory: each is a few lines that map the service's
 variables onto these inputs. [`openmrs-db`](../services/openmrs-db/) is the example.
+
+#### Server options
+
+`server-options.sh` prints the server's options, one `--<option>=<value>` flag per line (a bare
+`--<option>` for an empty value). Options files hold `<option>=<value>` lines (comments and blank lines
+ignored; an option line starts with a lowercase letter; `_` and `-` in a name are the same option), all
+optional:
+
+| Level | File | Example |
+|---|---|---|
+| any engine and version | `base.options` | `max_allowed_packet` |
+| engine | `mysql.options`, `mariadb.options` | an option one engine lacks or defaults differently |
+| engine and major.minor | `mysql-8.4.options`, `mariadb-11.4.options` | `optimizer_search_depth=0` |
+
+There are two owners: the toolkit (`utils/lib/mysql/options/`) and the service (`services/<svc>/options/`).
+Applied from least to most specific, a later one winning:
+
+1. toolkit `base`, service `base`
+2. toolkit `<engine>`, service `<engine>`
+3. toolkit `<engine>-<major.minor>`, service `<engine>-<major.minor>`
+4. the instance's `<PREFIX><option>` variables (`OPENMRS_DB_OPT_*` in `openmrs-db.env`)
+
+A more specific level beats a more general one whoever owns it; at one level the service beats the
+toolkit. The output has one flag per option. The engine and version come from the server binary's
+`--version` (`--detect`: `mariadbd` if there is one, else `mysqld`; "MariaDB" in the string means
+mariadb), not from the image tag; if they can't be read, only the base files and the variables apply.
+`--log` writes one line to stderr naming the files applied and how many variables, never their values.
 
 ### What a script's environment holds
 

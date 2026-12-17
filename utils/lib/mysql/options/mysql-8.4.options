@@ -1,0 +1,8 @@
+# Server options for any MySQL 8.4 server (layered by server-options.sh; see "Server options" in
+# docs/services.md). One option per line, <option>=<value>. Why each: see "MySQL 8.4" in
+# services/openmrs-db/README.md.
+# 8.4's default optimizer_search_depth (62) tries nearly every join order, which stalls planning of
+# reports joining many tables; 0 lets the optimizer choose.
+optimizer_search_depth=0
+# Binary logs are kept 7 days, not 8.4's 30.
+binlog_expire_logs_seconds=604800

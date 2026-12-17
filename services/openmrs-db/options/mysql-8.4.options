@@ -1,0 +1,6 @@
+# openmrs-db's extra server options on MySQL 8.4, over base.options (see "MySQL 8.4" in README.md).
+# utf8mb3 is what 5.6's utf8 is, and what OpenMRS data uses; 8.4's default utf8mb4 would mix with it.
+character_set_server=utf8mb3
+collation_server=utf8mb3_general_ci
+# 8.4's default sql_mode without ONLY_FULL_GROUP_BY, which 5.6 does not have.
+sql_mode=STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION

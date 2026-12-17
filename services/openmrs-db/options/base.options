@@ -1,0 +1,10 @@
+# openmrs-db's server options for any MySQL or MariaDB version (layered by
+# utils/lib/mysql/server-options.sh; see "Server options" in docs/services.md). An instance overrides
+# one with OPENMRS_DB_OPT_<option> in openmrs-db.env; an empty value gives a bare --<option>.
+character_set_server=utf8
+collation_server=utf8_general_ci
+max_allowed_packet=1G
+innodb_buffer_pool_size=1G
+net_read_timeout=3600
+net_write_timeout=3600
+log_bin_trust_function_creators=1
