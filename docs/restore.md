@@ -441,7 +441,7 @@ for the hold, the tag order and the apply. In order:
    A MySQL Shell dump (`run/openmrs-db.mysqlsh`) loads much faster, needs no `--strip-definers`,
    and is made as [MySQL Shell dumps](#mysql-shell-dumps) says; the steps are otherwise the same.
 4. **Keep a copy of the instance's `openmrs-db.env`** (e.g. `openmrs-db.env.5.6`), then set the 8.4
-   tag and the 8.4 options in it
+   tag in it; the 8.4 server options come from distro-tools
    ([README](../services/openmrs-db/README.md#mysql-84)). If the move is abandoned, the copy is what
    goes back with the 5.6 data: the archived volume, or with `--no-archive`, step 3's backup or dump.
 5. **`pihx <name> initialize --from run --replace`**, in `tmux` or `screen`. It lists the volumes it
