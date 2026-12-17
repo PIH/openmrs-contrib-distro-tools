@@ -337,3 +337,29 @@ run_line() { grep -E -- '^run .*--name new ' "$STUB_LOG"; }
     [ ! -e new-data ]
     [ ! -e pw ]
 }
+
+@test "with --options-file no layered option is passed; the buffer pool still is, once" {
+    echo 'sql_mode=ANSI' > opts.cnf
+    run copy --options-file=opts.cnf
+    assert_success
+    run run_line
+    refute_output --partial 'sql-mode'
+    refute_output --partial 'character-set-server'
+    refute_output --partial 'max-allowed-packet'
+    assert_equal "$(grep -o -- '--innodb-buffer-pool-size' <<< "$output" | wc -l)" 1
+    assert_output --partial ' --innodb-buffer-pool-size=134217728 --disable-log-bin --innodb-flush-method=fsync'
+}
+
+@test "refuses, with nothing made, when the layered options can't be read" {
+    mkdir -p tree
+    cp -r "$UTILS" tree/utils
+    printf '#!/bin/bash\necho "stub: bad options" >&2\nexit 2\n' > tree/utils/lib/mysql/server-options.sh
+    run tree/utils/copy-mysql.sh --from=src --name=new --port=3307 --password-file=pw
+    assert_failure
+    assert_equal "$status" 2
+    assert_output --partial "can't read the server options"
+    [ ! -e new-data ]
+    [ ! -e pw ]
+    run grep -E '^(run|rm|stop|start) ' "$STUB_LOG"
+    assert_failure
+}

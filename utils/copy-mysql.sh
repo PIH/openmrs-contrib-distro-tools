@@ -25,11 +25,12 @@
 #                    data directory if it is --data-dir; and overwrite --password-file
 #   MYSQL_PASSWORD   the source's root password (required), as for check-mysql-upgrade
 #
-# Server options: the toolkit's and openmrs-db's options files for the image's version (lib/mysql/
-# server-options.sh: both base files, then the 8.4 ones for an 8.4 copy), then the buffer pool. An 8.4
-# copy also gets --disable-log-bin and --innodb-flush-method=fsync. A copy on the source's own major
-# version gets nothing more (a tuning copy, or a 5.6 copy of a 5.6 source). Any other version needs
-# --options-file.
+# Server options: openmrs-db's base options, then the toolkit's and openmrs-db's 8.4 options for an 8.4
+# copy (lib/mysql/server-options.sh, for the image's version), then the buffer pool: the source's, or
+# --buffer-pool. An 8.4 copy also gets --disable-log-bin and --innodb-flush-method=fsync. With
+# --options-file, that file replaces the layered options: none are passed, and the buffer pool and the
+# 8.4 flags still are. A copy on the source's own major version needs nothing more (a tuning copy, or a
+# 5.6 copy of a 5.6 source). Any other version needs --options-file.
 #
 # How: a copy on 5.7 or later is dumped with MySQL Shell (util.dumpSchemas, strip_definers) from
 # MYSQL_CLIENT_IMAGE, as the nightly MySQL Shell backup is, and loaded with lib/mysql/mysqlsh-load.sh,
@@ -142,11 +143,15 @@ if [ -z "$OPTIONS_FILE" ] && [ "$IMAGE_MAJOR" != 8.4 ] && [ "$IMAGE_MAJOR" != "$
     refuse "no tested options for $IMAGE (MySQL $IMAGE_MAJOR) from a $SOURCE_MAJOR source: pass --options-file"
 fi
 
-# The layered server options, read now so that a problem in them refuses before anything is made. The
-# buffer pool is the copy's own (below), so the layers' is dropped.
+# The layered server options (none with --options-file, which replaces them), read now so that a
+# problem in them refuses before anything is made.
 TOOLS_DIR=$(dirname "$UTILS_DIR")
-LAYERED_OPTIONS=$("$UTILS_DIR/lib/mysql/server-options.sh" --engine=mysql --version="$IMAGE_MAJOR" \
-    --service-options="$TOOLS_DIR/services/openmrs-db/options") || refuse "can't read the server options for MySQL $IMAGE_MAJOR"
+LAYERED_OPTIONS=''
+if [ -z "$OPTIONS_FILE" ]; then
+    LAYERED_OPTIONS=$("$UTILS_DIR/lib/mysql/server-options.sh" --engine=mysql --version="$IMAGE_MAJOR" \
+        --service-options="$TOOLS_DIR/services/openmrs-db/options") ||
+        refuse "can't read the server options for MySQL $IMAGE_MAJOR"
+fi
 
 # What the copy takes from the source: its TZ (none if it has none) and, unless given, its buffer pool.
 SOURCE_TZ=$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$FROM" | sed -n 's/^TZ=//p')
@@ -242,9 +247,10 @@ util.dumpSchemas([os.getenv("PIHX_SCHEMA")], os.getenv("PIHX_DUMP_DIR"),
 fi
 
 # The copy's server.
+# The buffer pool is the copy's own (below), so the layers' is dropped.
 SERVER_FLAGS=()
 while IFS= read -r option; do
-    case "$option" in --innodb-buffer-pool-size|--innodb-buffer-pool-size=*) continue ;; esac
+    case "$option" in "" | --innodb-buffer-pool-size | --innodb-buffer-pool-size=*) continue ;; esac
     SERVER_FLAGS+=("$option")
 done <<< "$LAYERED_OPTIONS"
 SERVER_FLAGS+=("--innodb-buffer-pool-size=$BUFFER_POOL")
