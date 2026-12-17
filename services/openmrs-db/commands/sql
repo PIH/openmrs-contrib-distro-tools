@@ -20,4 +20,4 @@
 set -euo pipefail
 MYSQL_ROOT_PASSWORD="$OPENMRS_DB_ROOT_PASSWORD" exec "$PIHX_TOOLS/utils/lib/mysql/sql.sh" \
     --service=openmrs-db --volume="${SERVICE_NAME}_db-data" --database=openmrs \
-    --opt-prefix=OPENMRS_DB_OPT_ --password-var=OPENMRS_DB_PASSWORD -- "$@"
+    --password-var=OPENMRS_DB_PASSWORD -- "$@"

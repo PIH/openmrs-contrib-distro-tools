@@ -3,7 +3,7 @@
 # of a MySQL service's `sql` command, run by the service's commands/sql, which sets what is the
 # service's.
 #
-# Usage: sql.sh --service=<svc> --volume=<data volume> --database=<db> --opt-prefix=<prefix>
+# Usage: sql.sh --service=<svc> --volume=<data volume> --database=<db>
 #            --password-var=<VAR> -- [<the user's arguments>]
 #   --password-var  the service's variable for its own account's password, which a hint names
 #   MYSQL_ROOT_PASSWORD  root's password (may be empty)
@@ -28,20 +28,19 @@ set -euo pipefail
 die() { echo "error: $*" >&2; exit 1; }
 compose() { docker compose --project-directory "$PIHX_INSTANCE_DIR" "$@"; }
 
-service='' volume='' database='' opt_prefix='' password_var=''
+service='' volume='' database='' password_var=''
 while [ $# -gt 0 ]; do
     case "$1" in
         --service=*) service=${1#*=} ;;
         --volume=*) volume=${1#*=} ;;
         --database=*) database=${1#*=} ;;
-        --opt-prefix=*) opt_prefix=${1#*=} ;;
         --password-var=*) password_var=${1#*=} ;;
         --) shift; break ;;
         *) die "unknown argument: $1 (the user's arguments follow --)" ;;
     esac
     shift
 done
-for v in service volume database opt_prefix password_var; do
+for v in service volume database password_var; do
     [ -n "${!v}" ] || die "--${v//_/-} is required"
 done
 
@@ -123,13 +122,14 @@ echo "Waiting for $service to be ready (up to an hour; Ctrl-C to give up)" >&2
 "$PIHX_TOOLS/utils/wait-for-healthy.sh" --container="$db" --timeout=3600 >/dev/null ||
     fail_with_log "$db didn't become healthy" "" "$unhealthy_hint"
 
-# The client in the database's image (MariaDB 11+ images have only mariadb), in the server's
-# character set when the instance sets one, so text in a script arrives as written.
-client_args=(-uroot)
-charset_var="${opt_prefix}character_set_server"
-[ -z "${!charset_var:-}" ] ||
-    client_args+=("--default-character-set=${!charset_var}")
+# The client in the database's image (MariaDB 11+ images have only mariadb), in the server's own
+# character set (which the layered options set), so text in a script arrives as written. Asked as
+# root through MYSQL_PWD, never on a command line.
 export MYSQL_PWD="${MYSQL_ROOT_PASSWORD:-}"
+charset=$(docker exec -e MYSQL_PWD "$db" sh -c 'client=$(command -v mysql || command -v mariadb); exec "$client" -uroot -N -B -e "SELECT @@character_set_server"') ||
+    die "couldn't read $db's character set"
+client_args=(-uroot)
+[ -z "$charset" ] || client_args+=("--default-character-set=$charset")
 # Its process id is kept in the container, so an interrupted run can end it (below).
 client='echo $$ > /tmp/pihx-sql.pid; client=$(command -v mysql || command -v mariadb); exec "$client" "$@"'
 

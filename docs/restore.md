@@ -364,8 +364,8 @@ Restoring a large database takes a while, and a dump's import prints nothing.
 
 Fingerprint the source before the backup with `openmrs-utils fingerprint`, and the new instance
 after `initialize` and before its first start with `pihx <name> summary`, then `diff`. With the
-instance stopped, `summary` reads its volumes with the instance's own database image and
-`OPENMRS_DB_OPT_*` options, so `[server]` shows what the running instance will have; once it runs, it reads the running database instead. Summarize before the first start, so
+instance stopped, `summary` reads its volumes with the instance's own database image and the server's options (the options files,
+then `OPENMRS_DB_OPT_*`), so `[server]` shows what the running instance will have; once it runs, it reads the running database instead. Summarize before the first start, so
 the database is as restored (OpenMRS's first start changes it). Expect `[accounts]` to differ, a
 physical restore to bring along other databases the source had, and `[server]` to differ only where
 the two servers are configured differently:

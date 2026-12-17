@@ -5,4 +5,5 @@
 set -euo pipefail
 MYSQL_ROOT_PASSWORD="$OPENMRS_DB_ROOT_PASSWORD" exec "$PIHX_TOOLS/utils/lib/mysql/summary.sh" \
     --container="$SERVICE_NAME-openmrs-db" --volume="${SERVICE_NAME}_db-data" \
-    --image="$OPENMRS_DB_IMAGE_NAME:$OPENMRS_DB_IMAGE_TAG" --database=openmrs --opt-prefix=OPENMRS_DB_OPT_
+    --image="$OPENMRS_DB_IMAGE_NAME:$OPENMRS_DB_IMAGE_TAG" --database=openmrs --opt-prefix=OPENMRS_DB_OPT_ \
+    --service-options="$PIHX_TOOLS/services/openmrs-db/options"

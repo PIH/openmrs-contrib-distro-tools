@@ -164,8 +164,8 @@ It holds the instance lock throughout. A script, or the statements given with `-
 `--execute=`), stops at the first error, with a non-zero status; the statements before it have been
 applied. Ctrl-C stops a script or statement part way: the statements that had finished stay applied,
 and the one running may finish too. SIGTERM and SIGHUP do the same, but at a terminal only once the
-SQL has finished: to stop pihx's container (below), give it a long `--time`. The client uses the
-`OPENMRS_DB_OPT_character_set_server` character set, so text arrives as written.
+SQL has finished: to stop pihx's container (below), give it a long `--time`. The client uses the server's own character set (`SELECT @@character_set_server`),
+so text arrives as written.
 
 If the SSH connection under a `mysql>` prompt drops, the prompt doesn't end: the database keeps
 running, published on its port, and the instance stays locked. Use `tmux` or `screen` for a prompt

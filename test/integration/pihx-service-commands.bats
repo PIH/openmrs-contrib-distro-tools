@@ -548,3 +548,18 @@ in_volume() { # <volume> <sh command>
     assert_failure
     assert_output --partial "unknown command 'nosuch'"
 }
+
+@test "summary on a stopped 8.4 instance shows sql_mode without ONLY_FULL_GROUP_BY" {
+    # the options come from the options files (there is no OPENMRS_DB_OPT_sql_mode), read from the
+    # volume with the instance's image
+    OPENMRS_DB_IMAGE_TAG=8.4 OPENMRS_IMAGE_NAME="$STUB_OPENMRS_IMAGE" OPENMRS_IMAGE_TAG=latest \
+        "$BIN/pihx" "$NAME" create --services=openmrs-db,openmrs >/dev/null
+    write_tiny_dump run/openmrs-db.sql
+    make_data_fixture run/openmrs
+    run timeout 300 "$BIN/pihx" "$NAME" initialize --from "$BATS_TEST_TMPDIR/run"
+    assert_success
+    run "$BIN/pihx" "$NAME" summary
+    assert_success
+    assert_line --regexp '^sql_mode .*NO_ENGINE_SUBSTITUTION'
+    refute_line --regexp '^sql_mode .*ONLY_FULL_GROUP_BY'
+}
