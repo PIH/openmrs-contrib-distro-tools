@@ -54,6 +54,14 @@ if [ -n "$detect" ]; then
 elif [ -z "$engine" ] || [ -z "$version" ]; then
     echo "error: give --detect, or both --engine and --version" >&2
     exit 2
+elif [[ ! "$version" =~ ^[0-9]+\.[0-9]+$ ]]; then
+    echo "error: --version must be <major>.<minor>, e.g. 8.4" >&2
+    exit 2
+fi
+# Uppercase, so `compgen -v` below can't pick up the script's own lowercase variables.
+if [ -n "$prefix" ] && [[ ! "$prefix" =~ ^[A-Z0-9_]*_$ ]]; then
+    echo "error: --prefix must be uppercase letters, digits and _, ending in _" >&2
+    exit 2
 fi
 case "$engine" in
     mysql | mariadb | "") ;;
@@ -81,10 +89,10 @@ apply_file() {
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n + 1))
         line=${line%$'\r'}
+        line=${line#"${line%%[![:space:]]*}"}
         case "$line" in
             "" | "#"*) continue ;;
         esac
-        if [[ "$line" =~ ^[[:space:]]*$ ]]; then continue; fi
         if [[ "$line" =~ ^([a-z][A-Za-z0-9_-]*)=(.*)$ ]]; then
             set_option "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
         else
@@ -106,14 +114,27 @@ fi
 env_count=0
 if [ -n "$prefix" ]; then
     for var in $(compgen -v "$prefix" || true); do
+        # Output is one flag per line.
+        if [[ "${!var}" == *$'\n'* ]]; then
+            echo "error: $var contains a newline, which a server option can't" >&2
+            exit 2
+        fi
         set_option "${var#"$prefix"}" "${!var}"
         env_count=$((env_count + 1))
     done
 fi
 
 if [ -n "$log" ]; then
-    msg="server options: ${applied[*]:-no options files}"
-    [ -n "$engine_layers" ] || msg="$msg; engine and version layers skipped (not detected)"
+    files="no options files"
+    if [ ${#applied[@]} -gt 0 ]; then
+        files=$(printf '%s, ' "${applied[@]}")
+        files=${files%, }
+    fi
+    if [ -n "$engine_layers" ]; then
+        msg="server options for $engine $version: $files"
+    else
+        msg="server options: engine and version not detected, engine and version layers skipped: $files"
+    fi
     if [ -n "$prefix" ]; then
         word=variables
         if [ "$env_count" -eq 1 ]; then word=variable; fi

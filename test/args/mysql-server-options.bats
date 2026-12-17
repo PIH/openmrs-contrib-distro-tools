@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # utils/lib/mysql/server-options.sh: the layered options files (toolkit and service, base, engine,
-# engine-version) and the service's <PREFIX><option> variables, last layer winning. Run with host bash,
+# engine-version) and the service's <PREFIX><option> variables, last layer winning. Run with the test runner's bash,
 # a copy of the script next to a temporary toolkit options/ directory, and stub servers for --detect.
 
 load ../helpers
@@ -199,4 +199,44 @@ OUT
 --log-bin-trust-function-creators=1
 OUT
 )"
+}
+
+@test "an explicit version must be <major>.<minor>" {
+    opts --engine=mysql --version=8
+    assert_failure 2
+    opts --engine=mysql --version=8.4.3
+    assert_failure 2
+    opts --engine=mysql --version=x.y
+    assert_failure 2
+}
+
+@test "a prefix must be uppercase, digits and _, ending in _" {
+    opts --prefix=X --engine=mysql --version=8.4
+    assert_failure 2
+    opts --prefix=x_ --engine=mysql --version=8.4
+    assert_failure 2
+    opts --prefix=OPENMRS_DB_OPT_ --engine=mysql --version=8.4
+    assert_success
+}
+
+@test "a variable value with a newline is refused, naming the variable not the value" {
+    ENV_VARS=(X_a=$'one\ntwosecret')
+    opts --prefix=X_ --engine=mysql --version=8.4
+    assert_failure 2
+    assert_output --partial 'X_a'
+    refute_output --partial secret
+}
+
+@test "indented comments and option lines are read" {
+    printf '   # b=2\n\t# c=3\n  a=1\n' > toolkit/options/base.options
+    opts --engine=mysql --version=8.4
+    assert_success
+    assert_output '--a=1'
+}
+
+@test "the log gives the engine and version, and joins files with commas" {
+    echo 'a=1' > toolkit/options/base.options
+    echo 'a=2' > service/base.options
+    opts --service-options=service --engine=mariadb --version=11.4 --log
+    assert_output --partial 'server options for mariadb 11.4: toolkit base.options, service base.options'
 }
