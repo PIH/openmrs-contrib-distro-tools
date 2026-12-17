@@ -173,22 +173,19 @@ binlog_files() { # <instance>
     assert_output $'NO_ENGINE_SUBSTITUTION\tutf8mb3'
 }
 
-# The restore overlay sets skip_log_bin (as OPENMRS_DB_OPT_*) over the 8.4 set (dump.bats checks the binlog), and the
-# dump loads under the 8.4 sql_mode, which has no ONLY_FULL_GROUP_BY but is strict.
-@test "a dump restored into an 8.4 instance loads with the 8.4 sql_mode and the overlay's skip_log_bin" {
+# The dump records the settings of the server that imports it (as dump.bats does): that is the restore
+# server, started with the overlay's OPENMRS_DB_OPT_* over the layered files, not the normal start.
+@test "a dump restored into an 8.4 instance loads with the 8.4 sql_mode and utf8mb3, without binary logging" {
     local name
     name="$(instance)"
     create_instance_84 "$name" --services=openmrs-db
     cat > dump.sql <<'SQL'
 CREATE DATABASE IF NOT EXISTS openmrs;
-CREATE TABLE openmrs.t (id INT PRIMARY KEY, v VARCHAR(5)) ENGINE=InnoDB;
-INSERT INTO openmrs.t VALUES (1, 'a');
+CREATE TABLE openmrs.seen AS SELECT @@sql_mode AS m, @@log_bin AS b, @@character_set_server AS cs;
 SQL
     run_initialize "$name" --from "$(from_folder openmrs-db.sql dump.sql)"
     assert_success
     start_db "$name"
-    run mysql_exec "$name-openmrs-db" openmrs 'SELECT COUNT(*) FROM openmrs.t'
-    assert_output 1
-    run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@character_set_server, @@sql_mode NOT LIKE "%ONLY_FULL_GROUP_BY%"'
-    assert_output $'utf8mb3\t1'
+    run mysql_exec "$name-openmrs-db" openmrs 'SELECT m, b, cs FROM openmrs.seen'
+    assert_output $'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION\t0\tutf8mb3'
 }
