@@ -239,13 +239,17 @@ run_line() { grep -E -- '^run .*--name new ' "$STUB_LOG"; }
     refute_output --partial 'TZ='
 }
 
-@test "an 8.4 copy gets 8.4.options, no binary log and fsync; the buffer pool is the source's unless given" {
+@test "an 8.4 copy gets the toolkit's and openmrs-db's 8.4 options, no binary log and fsync; the buffer pool is the source's unless given" {
     run copy
     assert_success
     run run_line
-    assert_output --partial ' --max_allowed_packet=1G '
-    assert_output --partial ' --innodb-buffer-pool-size=134217728'
-    assert_output --partial ' --character_set_server=utf8mb3'
+    assert_output --partial ' --max-allowed-packet=1G '
+    assert_output --partial ' --sql-mode=STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION '
+    assert_output --partial ' --optimizer-search-depth=0 '
+    assert_output --partial ' --character-set-server=utf8mb3 '
+    # The buffer pool: once, last of the options, and the source's.
+    assert_equal "$(grep -o -- '--innodb-buffer-pool-size' <<< "$output" | wc -l)" 1
+    assert_output --partial ' --innodb-buffer-pool-size=134217728 --disable-log-bin'
     assert_output --partial ' --disable-log-bin'
     assert_output --partial ' --innodb-flush-method=fsync'
     # Dumped and loaded with MySQL Shell.
@@ -260,12 +264,16 @@ run_line() { grep -E -- '^run .*--name new ' "$STUB_LOG"; }
     assert_output --partial ' --innodb-buffer-pool-size=4G'
 }
 
-@test "a 5.6 copy is made with mysqldump, without 8.4's options" {
+@test "a 5.6 copy gets openmrs-db's base options and no 8.4 ones" {
     run copy --image=mysql:5.6
     assert_success
     run run_line
+    assert_output --partial ' --character-set-server=utf8 '
+    assert_output --partial ' --max-allowed-packet=1G '
     refute_output --partial 'disable-log-bin'
     refute_output --partial 'utf8mb3'
+    refute_output --partial 'optimizer-search-depth'
+    refute_output --partial 'sql-mode'
     run grep -- ' mysqldump -u' "$STUB_LOG"
     assert_success
     run grep -- 'mysqlsh' "$STUB_LOG"
