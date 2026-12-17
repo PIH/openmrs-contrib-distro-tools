@@ -29,7 +29,10 @@
 # copy (lib/mysql/server-options.sh, for the image's version), then the buffer pool: the source's, or
 # --buffer-pool. An 8.4 copy also gets --disable-log-bin and --innodb-flush-method=fsync. With
 # --options-file, that file replaces the layered options: none are passed, and the buffer pool and the
-# 8.4 flags still are. A copy on the source's own major version needs nothing more (a tuning copy, or a
+# 8.4 flags still are. The file should set max_allowed_packet
+# if the data needs it: copy-mysql no longer adds it. A 5.6 or 8.4 copy gets openmrs-db's base options
+# (utf8, net timeouts, log_bin_trust_function_creators), like a real instance.
+# A copy on the source's own major version needs nothing more (a tuning copy, or a
 # 5.6 copy of a 5.6 source). Any other version needs --options-file.
 #
 # How: a copy on 5.7 or later is dumped with MySQL Shell (util.dumpSchemas, strip_definers) from
@@ -146,6 +149,9 @@ fi
 # The layered server options (none with --options-file, which replaces them), read now so that a
 # problem in them refuses before anything is made.
 TOOLS_DIR=$(dirname "$UTILS_DIR")
+if [ -z "$OPTIONS_FILE" ] && [ ! -d "$TOOLS_DIR/services/openmrs-db/options" ]; then
+    refuse "$TOOLS_DIR/services/openmrs-db/options is missing: this tools directory is incomplete (or pass --options-file)"
+fi
 LAYERED_OPTIONS=''
 if [ -z "$OPTIONS_FILE" ]; then
     LAYERED_OPTIONS=$("$UTILS_DIR/lib/mysql/server-options.sh" --engine=mysql --version="$IMAGE_MAJOR" \

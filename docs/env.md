@@ -36,7 +36,9 @@ Each file holds only this instance's values for its service. Defaults are not co
 stay in the tools directory, in `services/<svc>/env.defaults` ([Writing a
 service](services.md#variables-envdefaults-and-the-instances-files)) and `instance.env.defaults`. So
 a variable absent from the instance's files has its default, and a new default arrives with the
-tools directory.
+tools directory. A MySQL service's server options are not
+variables: they live in `services/<svc>/options/` and `utils/lib/mysql/options/`
+([Server options](services.md#server-options)).
 
 ## Where values come from
 

@@ -353,11 +353,25 @@ run_line() { grep -E -- '^run .*--name new ' "$STUB_LOG"; }
 @test "refuses, with nothing made, when the layered options can't be read" {
     mkdir -p tree
     cp -r "$UTILS" tree/utils
+    cp -r "$UTILS/../services" tree/services
     printf '#!/bin/bash\necho "stub: bad options" >&2\nexit 2\n' > tree/utils/lib/mysql/server-options.sh
     run tree/utils/copy-mysql.sh --from=src --name=new --port=3307 --password-file=pw
     assert_failure
     assert_equal "$status" 2
     assert_output --partial "can't read the server options"
+    [ ! -e new-data ]
+    [ ! -e pw ]
+    run grep -E '^(run|rm|stop|start) ' "$STUB_LOG"
+    assert_failure
+}
+
+@test "refuses, with nothing made, when services/openmrs-db/options is missing" {
+    mkdir -p tree
+    cp -r "$UTILS" tree/utils
+    run tree/utils/copy-mysql.sh --from=src --name=new --port=3307 --password-file=pw
+    assert_failure
+    assert_equal "$status" 2
+    assert_output --partial "services/openmrs-db/options is missing"
     [ ! -e new-data ]
     [ ! -e pw ]
     run grep -E '^(run|rm|stop|start) ' "$STUB_LOG"

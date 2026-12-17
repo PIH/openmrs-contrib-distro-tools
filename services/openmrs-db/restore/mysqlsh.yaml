@@ -54,7 +54,8 @@ services:
     # - local_infile: util.loadDump loads each chunk with LOAD DATA LOCAL INFILE, off by default.
     # - skip_log_bin: the load isn't written to binary logs (on by default from MySQL 8): no replica
     #   or point-in-time recovery could use them, and they would double the disk the load needs. A
-    #   bare --skip-log-bin, after any --log-bin the instance sets (the flags are in name order).
+    #   bare --skip-log-bin, after any --log-bin the instance sets (the flags are the options files
+    #   first, then the variables in name order).
     # - No crash safety, which a failed load doesn't need (it is removed and run again): a 2G redo
     #   log (loose-: servers without the option ignore it), no doublewrite buffer, the log flushed
     #   once a second rather than at every commit. As for a mysqldump import (dump.yaml says why).

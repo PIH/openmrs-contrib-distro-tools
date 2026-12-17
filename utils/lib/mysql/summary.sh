@@ -43,7 +43,7 @@ args=(--db-volume="$volume" --image="$image" --database="$database")
 # in the service's compose file and the service's variables passed by name, so values stay off the
 # command line. A failure stops the summary: a partial set would fingerprint a different server.
 toolkit="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-run_args=(--rm --entrypoint bash -v "$toolkit:/pihx-mysql:ro" -v "$service_options:/pihx-mysql-service:ro")
+run_args=(--rm --network none --entrypoint bash -v "$toolkit:/pihx-mysql:ro" -v "$service_options:/pihx-mysql-service:ro")
 for var in $(compgen -v "$opt_prefix" || true); do run_args+=(-e "$var"); done
 flags=$(docker run "${run_args[@]}" "$image" /pihx-mysql/server-options.sh --detect \
     --service-options=/pihx-mysql-service --prefix="$opt_prefix") ||

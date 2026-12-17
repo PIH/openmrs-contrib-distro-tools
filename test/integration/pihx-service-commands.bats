@@ -99,7 +99,7 @@ YAML
     assert_equal "$(stat -c %U stopped.txt)" "$(id -un)"
     assert_equal "$(ls | grep -c 'stopped.txt.')" 0
     run cat stopped.txt
-    # the instance's OPENMRS_DB_OPT_character_set_server, not the image's default (latin1 on 5.6)
+    # openmrs-db's base.options sets utf8, not the image's default (latin1 on 5.6)
     assert_line 'character_set_server utf8'
     assert_line 'openmrs.marker 1'
     assert_line 'complex_obs/ files=1 bytes=4'

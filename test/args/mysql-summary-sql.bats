@@ -57,6 +57,7 @@ summary() { # [more arguments]
     assert_output --partial "-v $BATS_TEST_TMPDIR/tree/utils/lib/mysql:/pihx-mysql:ro"
     assert_output --partial "-v $BATS_TEST_TMPDIR/tree/services/svc/options:/pihx-mysql-service:ro"
     assert_output --partial "-e SVC_OPT_secret_option"
+    assert_output --partial "--network none"
     assert_output --partial "img:1 /pihx-mysql/server-options.sh --detect --service-options=/pihx-mysql-service --prefix=SVC_OPT_"
     run grep -c hunter2 docker.log
     assert_output 0

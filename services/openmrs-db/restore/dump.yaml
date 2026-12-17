@@ -12,7 +12,8 @@ services:
     # The import isn't written to binary logs (on by default from MySQL 8): no replica or
     # point-in-time recovery could use them, and they would double the disk the import needs and
     # slow it. A bare --skip-log-bin, only while initialize runs: the next start logs again. It
-    # comes after any --log-bin the instance sets (the flags are in name order), so it wins.
+    # comes after any --log-bin the instance sets (the flags are the options files first, then the
+    # variables in name order), so it wins.
     # Nor does the import need InnoDB's crash safety (a failed one is removed and run again), which
     # on MySQL 8.4's defaults has it write each page many times over: zldmu's 37G import wrote 2.65 TB
     # in its first 51 minutes. So, also only while initialize runs: a 2G redo log, so pages aren't

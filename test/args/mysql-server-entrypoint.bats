@@ -105,3 +105,18 @@ run_entrypoint() { # [VAR=value...]
     assert_failure
     assert_output --partial MYSQL_OPT_PREFIX
 }
+
+@test "without server-options.sh beside it (a container made before it existed), X_OPT_ variables become flags, with a warning" {
+    mkdir alone
+    cp toolkit/server-entrypoint.sh alone/
+    ENTRYPOINT="$BATS_TEST_TMPDIR/alone/server-entrypoint.sh"
+    run_entrypoint MYSQL_OPT_PREFIX=X_OPT_ X_OPT_max_connections=5 X_OPT_skip_name_resolve= OTHER_OPT_x=1
+    assert_success
+    assert_output --partial "warning: server-options.sh is not mounted"
+    run bash -c "cd '$BATS_TEST_TMPDIR' && env -i PATH='$BATS_TEST_TMPDIR/bin:/usr/bin:/bin' MYSQL_DATADIR=datadir MYSQL_OPT_PREFIX=X_OPT_ X_OPT_max_connections=5 X_OPT_skip_name_resolve= bash '$ENTRYPOINT' 2>/dev/null"
+    assert_success
+    assert_line --index 0 mysqld
+    assert_line '--max-connections=5'
+    assert_line '--skip-name-resolve'
+    refute_output --partial OTHER
+}

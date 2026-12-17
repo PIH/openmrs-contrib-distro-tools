@@ -54,6 +54,7 @@ services/<svc>/
   service.yaml             the manifest (required)
   compose.yaml             its containers (required)
   env.defaults             its defaults, literal KEY=value lines (required)
+  options/                 a MySQL service's server options files (see Server options)
   with-<other>.yaml        what it adds to another service's containers, when the instance has both
   restore/                 overlays `initialize` adds, and the optional prepare and finish hooks
   start/                   its start-env scripts, if any (by convention)

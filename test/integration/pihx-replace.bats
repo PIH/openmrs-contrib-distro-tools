@@ -57,7 +57,7 @@ start_instance() {
 }
 
 # Keeps a copy of openmrs-db.env (openmrs-db.env.5.6, in the test's directory), then gives it the
-# 8.4 tag and options, as an operator does before the move.
+# 8.4 tag, as an operator does before the move.
 switch_to_84() {
     cp -p "$(env_file_of "$NAME" openmrs-db)" "$BATS_TEST_TMPDIR/openmrs-db.env.5.6"
     set_env_value "$NAME" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4

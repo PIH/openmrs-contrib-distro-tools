@@ -18,14 +18,29 @@
 # a partial set, so a failure stops the container.
 opts_args=(--detect --prefix="$MYSQL_OPT_PREFIX" --log)
 [ -z "${MYSQL_SERVICE_OPTIONS_DIR:-}" ] || opts_args+=(--service-options="$MYSQL_SERVICE_OPTIONS_DIR")
-if ! flags=$(bash "$(dirname "$0")/server-options.sh" "${opts_args[@]}"); then
-    echo "error: the server's options could not be read (see above): not starting the server" >&2
-    exit 1
-fi
 args=()
-while IFS= read -r flag; do
-    [ -z "$flag" ] || args+=("$flag")
-done <<< "$flags"
+options_script="$(dirname "$0")/server-options.sh"
+if [ -e "$options_script" ]; then
+    if ! flags=$(bash "$options_script" "${opts_args[@]}"); then
+        echo "error: the server's options could not be read (see above): not starting the server" >&2
+        exit 1
+    fi
+    while IFS= read -r flag; do
+        [ -z "$flag" ] || args+=("$flag")
+    done <<< "$flags"
+else
+    # A container created before server-options.sh existed binds only this script, at /. After a
+    # tools update, a restart without a recreate runs the new script there. Start it as the old
+    # one did (every <prefix><option> variable is a flag) rather than crash-loop.
+    echo "warning: server-options.sh is not mounted: this container was created by an older pihx. Starting with its <prefix> variables only; recreate it with 'pihx <instance> start'." >&2
+    while IFS= read -r name; do
+        option=${name#"$MYSQL_OPT_PREFIX"}
+        [ -n "$option" ] || continue
+        value=${!name}
+        option=${option//_/-}
+        if [ -n "$value" ]; then args+=("--$option=$value"); else args+=("--$option"); fi
+    done < <(compgen -v "$MYSQL_OPT_PREFIX" | LC_ALL=C sort)
+fi
 server=mariadbd
 command -v mariadbd >/dev/null || server=mysqld
 

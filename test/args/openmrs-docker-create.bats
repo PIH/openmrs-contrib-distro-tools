@@ -40,11 +40,11 @@ assert_env_files_unchanged() {
     refute_output --partial 'LOOKALIKE'
 }
 
-@test "the default OPENMRS_DB_OPT_* server options apply, and one set in the environment overrides its default" {
+@test "OPENMRS_DB_OPT_* variables in the environment are written to the instance; the defaults are in the options files, not copied" {
     NAME="$(instance)"
     OPENMRS_DB_OPT_max_allowed_packet=256M "$BIN/openmrs-docker" "$NAME" create >/dev/null 2>&1
     run instance_config "$NAME"
-    assert_line "OPENMRS_DB_OPT_character_set_server=utf8"
+    refute_line --regexp "^OPENMRS_DB_OPT_character_set_server="
     assert_line "OPENMRS_DB_OPT_max_allowed_packet=256M"
     # only the instance's own value is written, once
     run grep '^OPENMRS_DB_OPT_max_allowed_packet=' "$(env_file_of "$NAME" openmrs-db)"
@@ -135,9 +135,9 @@ assert_env_files_unchanged() {
     run jq -r '.services.openmrs.environment | keys[]' <<< "$config"
     assert_line OMRS_EXTRA_foo
     refute_line --regexp '^(OPENMRS_DB_ROOT_PASSWORD|OPENMRS_DB_OPT_.*|OPENHIM_PASSWORD)$'
-    # openmrs-db's own variables (its defaults and openmrs-db.env), and no other service's
+    # openmrs-db's own variables (its defaults, options directory and openmrs-db.env), and no other service's
     run jq -r '.services["openmrs-db"].environment | keys[]' <<< "$config"
-    assert_line OPENMRS_DB_OPT_character_set_server
+    assert_line MYSQL_SERVICE_OPTIONS_DIR
     refute_line --regexp '^(OMRS_EXTRA_foo|OPENHIM_PASSWORD)$'
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# openmrs-db's server options come from OPENMRS_DB_OPT_* variables (its defaults and openmrs-db.env);
+# openmrs-db's server options come from its options files and OPENMRS_DB_OPT_* variables (openmrs-db.env);
 # binary logging is one such option, and purge-binlogs lets the server clean up before it's turned
 # off.
 
@@ -144,7 +144,7 @@ binlog_files() { # <instance>
     name="$(instance)"
     create_instance "$name" --services=openmrs-db
     set_env_value "$name" openmrs-db OPENMRS_DB_IMAGE_TAG 8.4
-    run grep "^OPENMRS_DB_OPT_" "$(env_file_of "$name" openmrs-db)"
+    run grep -E "^OPENMRS_DB_OPT_(character_set_server|collation_server|sql_mode|optimizer_search_depth|binlog_expire_logs_seconds)=" "$(env_file_of "$name" openmrs-db)"
     assert_failure
     start_db "$name"
     run mysql_exec "$name-openmrs-db" openmrs 'SELECT @@version LIKE "8.4%", @@character_set_server, @@collation_server, @@sql_mode'
